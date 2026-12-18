@@ -2234,11 +2234,21 @@ private:
     ggml_backend_buffer_t buffer_ = nullptr;
 };
 
-PrefillOutput run_decode_graph_prompt_prefill(Qwen3PlannerDecodeGraph & graph, const AceStepTokenizedText & prompt) {
+// progress during the prompt prefill: the token loop runs in 16-token chunks with a
+// progress event per chunk (stage/total of the phase it belongs to, step 0) and a
+// cancel check per token; the computation is unchanged // wangqi modified 2026-12-18
+constexpr size_t kPlannerPrefillProgressChunk = 16;
+
+PrefillOutput run_decode_graph_prompt_prefill(
+    Qwen3PlannerDecodeGraph & graph,
+    const AceStepTokenizedText & prompt,
+    const char * progress_stage,
+    int64_t progress_total) {
     graph.reset_state();
     std::vector<float> logits;
     for (size_t index = 0; index < prompt.input_ids.size(); ++index) {
         // cancel and progress for app embedding // wangqi modified 2026-12-18
+        if (index % kPlannerPrefillProgressChunk == 0) runtime::RunControl::report(progress_stage, 0, progress_total);
         runtime::RunControl::check();
         std::vector<int32_t> visible_prefix(
             prompt.attention_mask.begin(),
@@ -2876,7 +2886,8 @@ CfgPrefillOutput run_cfg_decode_graph_prompt_prefill(
     Qwen3PlannerCfgDecodeGraph & graph,
     const AceStepTokenizedText & conditional_prompt,
     const AceStepTokenizedText & unconditional_prompt,
-    size_t layer_count) {
+    size_t layer_count,
+    int64_t progress_total) {
     if (conditional_prompt.input_ids.size() != unconditional_prompt.input_ids.size() ||
         conditional_prompt.attention_mask.size() != unconditional_prompt.attention_mask.size() ||
         conditional_prompt.input_ids.size() != conditional_prompt.attention_mask.size()) {
@@ -2888,6 +2899,11 @@ CfgPrefillOutput run_cfg_decode_graph_prompt_prefill(
     std::vector<float> conditional_logits;
     std::vector<float> unconditional_logits;
     for (size_t index = 0; index < conditional_prompt.input_ids.size(); ++index) {
+        // chunked CFG prefill: a progress event ("planner" 0/<code budget>) every 16 prompt
+        // tokens and a cancel check per token; on the iPad the whole loop was a 7.3 s
+        // stretch with neither // wangqi modified 2026-12-18
+        if (index % kPlannerPrefillProgressChunk == 0) runtime::RunControl::report("planner", 0, progress_total);
+        runtime::RunControl::check();
         std::vector<int32_t> conditional_visible(
             conditional_prompt.attention_mask.begin(),
             conditional_prompt.attention_mask.begin() + static_cast<std::ptrdiff_t>(index));
@@ -3041,7 +3057,10 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
         std::string_view timing_prefix,
         int32_t head_offset = 0,
         bool code_phase = false,
-        bool cfg_prefill = false) {
+        bool cfg_prefill = false,
+        // progress total of the code phase (its code budget) for the prefill's progress
+        // events; the CoT phase reports "planner_meta" with total 0 // wangqi modified 2026-12-18
+        int64_t progress_total = 0) {
         auto & decode_graph = code_phase ? code_decode_graph_ : decode_graph_;
         const auto & config = assets_->config.planner;
         const auto & prompt_ids = prepared.tokenized_prompt.input_ids;
@@ -3084,7 +3103,10 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
         const auto prefill_run_start = Clock::now();
         PrefillOutput out;
         if (use_metal_prompt_step_prefill) {
-            out = run_decode_graph_prompt_prefill(*decode_graph, prepared.tokenized_prompt);
+            // progress stage of the phase this prefill belongs to // wangqi modified 2026-12-18
+            out = run_decode_graph_prompt_prefill(
+                *decode_graph, prepared.tokenized_prompt, code_phase ? "planner" : "planner_meta",
+                code_phase ? progress_total : 0);
         } else {
             out = prefill_graph->run(prompt_ids, attention_mask);
         }
@@ -3178,7 +3200,7 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
             assets_->config.planner.eos_token_id);
         if (use_cfg && weights_runtime_->backend_type() == core::BackendType::Cuda && generation_.independent_cfg_prefill) {
             auto unconditional_prompt = prepare_phase2_unconditional_prompt(tokenizer_, request, generation_.max_prompt_tokens);
-            auto conditional_prefill = prepare_prefill(prepared, max_new_tokens, "ace_step.planner.code", assets_->config.planner.eos_token_id, true, true);
+            auto conditional_prefill = prepare_prefill(prepared, max_new_tokens, "ace_step.planner.code", assets_->config.planner.eos_token_id, true, true, desired_codes);
             const auto & uncond = unconditional_prompt.tokenized_prompt;
             const int64_t steps = static_cast<int64_t>(uncond.input_ids.size());
             const auto prefill_start = Clock::now();
@@ -3245,7 +3267,8 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
                     prompt_graph,
                     conditional_prompt.tokenized_prompt,
                     unconditional_prompt.tokenized_prompt,
-                    weights_runtime_->weights().layers.layers.size());
+                    weights_runtime_->weights().layers.layers.size(),
+                    desired_codes);  // progress total // wangqi modified 2026-12-18
             } else {
                 cfg_prefill =
                     cfg_prefill_graph_->run(conditional_prompt.tokenized_prompt, unconditional_prompt.tokenized_prompt);
@@ -3277,7 +3300,7 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
                 cfg_required_cache_steps);
         } else {
             PrefillOutput conditional_prefill =
-                prepare_prefill(prepared, max_new_tokens, "ace_step.planner.code", assets_->config.planner.eos_token_id, true);
+                prepare_prefill(prepared, max_new_tokens, "ace_step.planner.code", assets_->config.planner.eos_token_id, true, false, desired_codes);
             conditional_logits = std::move(conditional_prefill.logits);
             conditional_history = prepared.tokenized_prompt.input_ids;
             conditional_visible = prepared.tokenized_prompt.attention_mask;

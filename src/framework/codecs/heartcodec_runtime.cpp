@@ -12,6 +12,8 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/framework/sampling/torch_random.h"
 
 #include <ggml-backend.h>
@@ -1538,7 +1540,10 @@ std::vector<float> solve_euler(
     int64_t incontext_length,
     const std::vector<float> & mu,
     int64_t num_steps,
-    float guidance_scale) {
+    float guidance_scale,
+    // cancel and progress for app embedding: decode-stage step offset and total // wangqi modified 2026-12-18
+    int64_t progress_base,
+    int64_t progress_total) {
     const auto & config = runtime.config();
     const int64_t batch = 1;
     const int64_t frames = static_cast<int64_t>(mu.size()) / config.dim;
@@ -1552,6 +1557,8 @@ std::vector<float> solve_euler(
     float t = 0.0F;
     float dt = 1.0F / static_cast<float>(num_steps);
     for (int64_t step = 1; step <= num_steps; ++step) {
+        // cancel and progress for app embedding: one checkpoint per flow step // wangqi modified 2026-12-18
+        engine::runtime::RunControl::checkpoint("decode", progress_base + step - 1, progress_total);
         for (int64_t frame = 0; frame < incontext_length; ++frame) {
             for (int64_t channel = 0; channel < latent_dim; ++channel) {
                 const size_t index = static_cast<size_t>(frame * latent_dim + channel);
@@ -1600,7 +1607,10 @@ std::vector<float> run_flow_chunk(
     uint64_t seed,
     uint64_t & randn_philox_offset,
     uint64_t randn_call_offset_blocks,
-    const engine::sampling::TorchCudaSamplingPolicy & sampling_policy) {
+    const engine::sampling::TorchCudaSamplingPolicy & sampling_policy,
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    int64_t progress_base,
+    int64_t progress_total) {
     const auto & config = runtime.config();
     auto conditioning = runtime.build_conditioning(codes_bqt, 1, code_frames);
     if (conditioning.frames <= 0 || conditioning.channels != config.dim) {
@@ -1638,7 +1648,9 @@ std::vector<float> run_flow_chunk(
         incontext_length,
         conditioning.values,
         num_steps,
-        guidance_scale);
+        guidance_scale,
+        progress_base,  // wangqi modified 2026-12-18
+        progress_total);
     for (int64_t t = 0; t < incontext_length; ++t) {
         std::copy(
             incontext.begin() + static_cast<std::ptrdiff_t>(t * config.out_channels),
@@ -1747,6 +1759,12 @@ HeartCodecDecodedAudio HeartCodecRuntime::detokenize_codes(
     }
     const int64_t latent_length = static_cast<int64_t>(options.chunk_duration_seconds * 25.0F);
     std::vector<std::vector<float>> latent_list;
+    // cancel and progress for app embedding: stage "decode", one unit per flow step of
+    // every chunk plus one per scalar-decoder chunk // wangqi modified 2026-12-18
+    int64_t flow_chunk_count = 0;
+    for (int64_t sinx = 0; sinx < frames - hop_code_samples + 1; sinx += hop_code_samples) ++flow_chunk_count;
+    const int64_t progress_total = flow_chunk_count * (options.num_inference_steps + 1);
+    int64_t progress_step = 0;
     for (int64_t sinx = 0; sinx < frames - hop_code_samples + 1; sinx += hop_code_samples) {
         const auto chunk_codes = slice_codes_bqt(working_codes, codebooks, frames, sinx, min_code_samples);
         int64_t incontext_length = first_latent_length;
@@ -1774,7 +1792,10 @@ HeartCodecDecodedAudio HeartCodecRuntime::detokenize_codes(
             seed,
             randn_philox_offset,
             randn_call_offset_blocks,
-            sampling_policy);
+            sampling_policy,
+            progress_step,  // wangqi modified 2026-12-18
+            progress_total);
+        progress_step += options.num_inference_steps;  // wangqi modified 2026-12-18
         latent_list.push_back(std::move(latents));
     }
     if (latent_list.empty()) {
@@ -1792,6 +1813,8 @@ HeartCodecDecodedAudio HeartCodecRuntime::detokenize_codes(
     int64_t output_samples = 0;
     for (size_t chunk = 0; chunk < latent_list.size(); ++chunk) {
         const int64_t chunk_latent_frames = static_cast<int64_t>(latent_list[chunk].size()) / config.out_channels;
+        // cancel and progress for app embedding: one checkpoint per scalar-decoder chunk // wangqi modified 2026-12-18
+        engine::runtime::RunControl::checkpoint("decode", progress_step++, progress_total);
         auto scalar_input = latent_btc_to_scalar_bct(latent_list[chunk], chunk_latent_frames);
         auto decoded = decode_scalar_latents(scalar_input, 2, chunk_latent_frames);
         auto current = decoded_batch_to_stereo(decoded, audio_chunk_samples);
@@ -1838,6 +1861,8 @@ HeartCodecDecodedAudio HeartCodecRuntime::detokenize_codes(
             output_samples = new_samples;
         }
     }
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    engine::runtime::RunControl::report("decode", progress_total, progress_total);
     const int64_t final_samples = std::min<int64_t>(target_len, output_samples);
     std::vector<float> trimmed(static_cast<size_t>(2 * final_samples), 0.0F);
     for (int64_t ch = 0; ch < 2; ++ch) {

@@ -334,8 +334,10 @@ if (audiocpp_session_run(session, request, &result) == AUDIOCPP_ERR_CANCELLED) {
   longest graph between two checkpoints.
 - Stages used by the music families: `load` (weights uploaded inside the call,
   step = MiB so far, total 0), `planner_meta` and `planner` (ACE-Step; total =
-  the code budget), `text_encoder`, `dit` (per solver step), `vae_decode`
-  (ACE-Step, per tile), `decode` (Stable Audio, HeartMuLa), `lm` (HeartMuLa,
+  the code budget; each prompt prefill also reports its phase's stage at step 0
+  every 16 prompt tokens), `text_encoder`, `dit` (per solver step), `vae_decode`
+  (ACE-Step, per tile), `decode` (Stable Audio; HeartMuLa per codec flow step and
+  decoder chunk, total = chunks x (steps + 1)), `lm` (HeartMuLa,
   MiniMax Music 3), `flow` (MiniMax Music 3 when its flow runs on the calling
   thread). Steps are monotonic within a stage of one run; HeartMuLa's chunked
   long songs restart per chunk.

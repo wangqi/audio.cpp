@@ -348,8 +348,8 @@ runtime::TaskResult HeartMuLaSession::run(const runtime::TaskRequest & request) 
                 mula_.release_graph_workspaces();
             }
             const auto codec_start = Clock::now();
-            // cancel and progress for app embedding // wangqi modified 2026-12-18
-            runtime::RunControl::checkpoint("decode", 0, 1);
+            // cancel and progress for app embedding: detokenize_codes reports stage "decode"
+            // per flow step and decoder chunk itself // wangqi modified 2026-12-18
             auto decoded = codec_.detokenize_codes(
                 frames.codes,
                 frames.frames,
@@ -360,8 +360,6 @@ runtime::TaskResult HeartMuLaSession::run(const runtime::TaskRequest & request) 
                 frames.codec_randn_philox_offset,
                 frames.codec_randn_call_offset_blocks);
             const auto codec_end = Clock::now();
-            // cancel and progress for app embedding // wangqi modified 2026-12-18
-            runtime::RunControl::report("decode", 1, 1);
             ar_ms += engine::debug::elapsed_ms(ar_start, ar_end);
             codec_ms += engine::debug::elapsed_ms(codec_start, codec_end);
             total_frames += frames.frames;
