@@ -2886,6 +2886,7 @@ CfgPrefillOutput run_cfg_decode_graph_prompt_prefill(
     Qwen3PlannerCfgDecodeGraph & graph,
     const AceStepTokenizedText & conditional_prompt,
     const AceStepTokenizedText & unconditional_prompt,
+    // progress total of the code phase // wangqi modified 2026-12-18
     size_t layer_count,
     int64_t progress_total) {
     if (conditional_prompt.input_ids.size() != unconditional_prompt.input_ids.size() ||
@@ -3200,6 +3201,7 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
             assets_->config.planner.eos_token_id);
         if (use_cfg && weights_runtime_->backend_type() == core::BackendType::Cuda && generation_.independent_cfg_prefill) {
             auto unconditional_prompt = prepare_phase2_unconditional_prompt(tokenizer_, request, generation_.max_prompt_tokens);
+            // progress total of the code phase // wangqi modified 2026-12-18
             auto conditional_prefill = prepare_prefill(prepared, max_new_tokens, "ace_step.planner.code", assets_->config.planner.eos_token_id, true, true, desired_codes);
             const auto & uncond = unconditional_prompt.tokenized_prompt;
             const int64_t steps = static_cast<int64_t>(uncond.input_ids.size());
@@ -3299,6 +3301,7 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
             engine::debug::trace_log_scalar("ace_step.planner.code.prefill_cache_steps",
                 cfg_required_cache_steps);
         } else {
+            // progress total of the code phase // wangqi modified 2026-12-18
             PrefillOutput conditional_prefill =
                 prepare_prefill(prepared, max_new_tokens, "ace_step.planner.code", assets_->config.planner.eos_token_id, true, false, desired_codes);
             conditional_logits = std::move(conditional_prefill.logits);
