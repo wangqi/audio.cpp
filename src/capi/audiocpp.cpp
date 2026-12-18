@@ -24,6 +24,8 @@
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/runtime/registry.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/io/json.h"
@@ -166,6 +168,10 @@ audiocpp_status guard(Fn && fn, audiocpp_status runtime_status = AUDIOCPP_ERR_RU
     try {
         g_last_error.clear();
         return fn();
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    } catch (const engine::runtime::RunCancelled & e) {
+        g_last_error = e.what();
+        return AUDIOCPP_ERR_CANCELLED;
     } catch (const std::bad_alloc & e) {
         g_last_error = e.what();
         return AUDIOCPP_ERR_OUT_OF_MEMORY;
@@ -299,6 +305,8 @@ struct audiocpp_session {
         std::string value;
     };
     std::optional<PreparedSeed> prepared_seed;
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    engine::runtime::RunControlCallbacks run_control;
 
     rt::IOfflineVoiceTaskSession & offline() const {
         auto * offline = dynamic_cast<rt::IOfflineVoiceTaskSession *>(session.get());
@@ -447,6 +455,8 @@ const char * audiocpp_status_string(audiocpp_status status) {
         case AUDIOCPP_ERR_OUT_OF_MEMORY: return "out of memory";
         case AUDIOCPP_ERR_OUT_OF_RANGE: return "index out of range";
         case AUDIOCPP_ERR_NOT_AVAILABLE: return "not available";
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        case AUDIOCPP_ERR_CANCELLED: return "cancelled";
     }
     return "unknown status";
 }
@@ -774,6 +784,8 @@ audiocpp_status audiocpp_session_prepare(audiocpp_session * session, const audio
         return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
     }
     return guard([&] {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        engine::runtime::RunControl::Scope run_control(session->run_control);
         RequestSeedScope seed(*session, request);
         const rt::TaskRequest empty;
         const auto & task_request = request != nullptr ? request->request : empty;
@@ -794,6 +806,10 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
         return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
     }
     return guard([&] {
+        /* cancel and progress for app embedding // wangqi modified 2026-12-18
+         * The scope covers prepare (lazy weight upload) and the run; a cancel
+         * unwinds both, and the partial result never reaches out_result. */
+        engine::runtime::RunControl::Scope run_control(session->run_control);
         RequestSeedScope seed(*session, request);
         const rt::TaskRequest empty;
         const auto & task_request = request != nullptr ? request->request : empty;
@@ -808,6 +824,31 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
         *out_result = handle.release();
         return AUDIOCPP_OK;
     });
+}
+
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+audiocpp_status audiocpp_session_set_abort_callback(audiocpp_session * session,
+                                                    audiocpp_abort_callback callback,
+                                                    void * user_data) {
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    session->run_control.abort = callback;
+    session->run_control.abort_user_data = callback != nullptr ? user_data : nullptr;
+    g_last_error.clear();
+    return AUDIOCPP_OK;
+}
+
+audiocpp_status audiocpp_session_set_progress_callback(audiocpp_session * session,
+                                                       audiocpp_progress_callback callback,
+                                                       void * user_data) {
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    session->run_control.progress = callback;
+    session->run_control.progress_user_data = callback != nullptr ? user_data : nullptr;
+    g_last_error.clear();
+    return AUDIOCPP_OK;
 }
 
 namespace {

@@ -3,6 +3,8 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <cmath>
@@ -93,7 +95,17 @@ std::vector<float> DeviceFlowSamplerRuntime::run(
     core::write_tensor_f32(latent_, initial_latent);
     try {
         const auto started = std::chrono::steady_clock::now();
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // Steps are queued asynchronously. With a RunControl caller, wait for
+        // each step so progress reflects finished work and a cancel stops
+        // before the next step is queued; without one, nothing changes.
+        const bool run_control = runtime::RunControl::active();
         for (size_t step = 0; step < sequence.steps; ++step) {
+            if (run_control) {
+                if (step > 0) ggml_backend_synchronize(backend);
+                runtime::RunControl::checkpoint(
+                    "dit", static_cast<int64_t>(step), static_cast<int64_t>(sequence.steps));
+            }
             for (const auto & binding : sequence.step_bindings)
                 ggml_backend_tensor_set_async(backend, binding.target.tensor,
                     static_cast<const std::byte *>(binding.data) + step * binding.bytes_per_step,
@@ -106,6 +118,11 @@ std::vector<float> DeviceFlowSamplerRuntime::run(
             }
         }
         ggml_backend_synchronize(backend);
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        if (run_control) {
+            runtime::RunControl::report(
+                "dit", static_cast<int64_t>(sequence.steps), static_cast<int64_t>(sequence.steps));
+        }
         debug::timing_log_scalar(graph_.label() + ".sequence.compute_ms", debug::elapsed_ms(started));
     } catch (...) {
         ggml_backend_synchronize(backend);

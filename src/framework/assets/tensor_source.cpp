@@ -396,6 +396,79 @@ void set_backend_tensor_from_f32(
     if (retained_bytes) *retained_bytes = std::move(bytes);
 }
 
+// load-peak fix: bounded dtype conversion for app embedding // wangqi modified 2026-12-18
+// Converts a mapped tensor of one type into a backend tensor of a float type
+// (F32 / F16 / BF16) a bounded block of rows at a time, instead of copying the
+// whole tensor, decoding all of it to f32 and re-encoding all of it at once
+// (up to 3x the tensor resident together: 1.3 GB extra for the ACE-Step lite
+// planner embedding, which the Metal path stores BF16 -> F16). The same row
+// converters run, so the uploaded bytes are identical. Returns false when the
+// layout does not allow it (non-contiguous view, quantized target, a row that
+// does not split into whole blocks); the caller keeps the whole-tensor path.
+bool set_backend_tensor_converted_in_chunks(
+    ggml_tensor * tensor,
+    std::string_view name,
+    const std::byte * data,
+    size_t byte_size,
+    ggml_type source_type,
+    const core::TensorShape & shape,
+    ggml_type type) {
+    if (type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16) return false;
+    if (tensor == nullptr || !ggml_is_contiguous(tensor) || shape.rank < 1) return false;
+    const int64_t cols = shape.last_dim();
+    const int64_t rows = shape.rank >= 2 ? shape.prefix_elements() : 1;
+    if (cols <= 0 || rows <= 0 || cols % ggml_blck_size(source_type) != 0) return false;
+    const ggml_type_traits * traits = ggml_get_type_traits(source_type);
+    const bool source_float =
+        source_type == GGML_TYPE_F32 || source_type == GGML_TYPE_F16 || source_type == GGML_TYPE_BF16;
+    if (!source_float && (traits == nullptr || traits->to_float == nullptr)) return false;
+    const size_t source_row_bytes = ggml_row_size(source_type, cols);
+    const size_t target_row_bytes = ggml_row_size(type, cols);
+    if (byte_size != static_cast<size_t>(rows) * source_row_bytes ||
+        ggml_nbytes(tensor) != static_cast<size_t>(rows) * target_row_bytes) {
+        return false;
+    }
+    // About 32 MiB of f32 staging per block, at least one row.
+    constexpr size_t kStagingF32Bytes = size_t{32} << 20;
+    const int64_t block_rows = std::max<int64_t>(
+        1, static_cast<int64_t>(kStagingF32Bytes / (static_cast<size_t>(cols) * sizeof(float))));
+    std::vector<float> values;
+    std::vector<std::byte> encoded;
+    for (int64_t row0 = 0; row0 < rows; row0 += block_rows) {
+        const int64_t count = std::min(block_rows, rows - row0);
+        const int64_t elements = count * cols;
+        values.resize(static_cast<size_t>(elements));
+        const std::byte * src = data + static_cast<size_t>(row0) * source_row_bytes;
+        if (source_type == GGML_TYPE_F32) {
+            std::memcpy(values.data(), src, static_cast<size_t>(elements) * sizeof(float));
+        } else if (source_type == GGML_TYPE_F16) {
+            ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t *>(src), values.data(), elements);
+        } else if (source_type == GGML_TYPE_BF16) {
+            ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t *>(src), values.data(), elements);
+        } else {
+            for (int64_t row = 0; row < count; ++row) {
+                traits->to_float(src + static_cast<size_t>(row) * source_row_bytes,
+                                 values.data() + static_cast<size_t>(row * cols), cols);
+            }
+        }
+        const size_t offset = static_cast<size_t>(row0) * target_row_bytes;
+        const size_t bytes = static_cast<size_t>(count) * target_row_bytes;
+        if (type == GGML_TYPE_F32) {
+            ggml_backend_tensor_set(tensor, values.data(), offset, bytes);
+            continue;
+        }
+        encoded.resize(bytes);
+        if (type == GGML_TYPE_F16) {
+            ggml_fp32_to_fp16_row(values.data(), reinterpret_cast<ggml_fp16_t *>(encoded.data()), elements);
+        } else {
+            ggml_fp32_to_bf16_row(values.data(), reinterpret_cast<ggml_bf16_t *>(encoded.data()), elements);
+        }
+        ggml_backend_tensor_set(tensor, encoded.data(), offset, bytes);
+    }
+    (void) name;
+    return true;
+}
+
 }  // namespace
 
 void set_backend_tensor_from_f32_parallel(
@@ -944,6 +1017,11 @@ public:
         if (info.type == type) {
             validate_raw_tensor_byte_size(name, shape, type, byte_size);
             set_tensor_bytes(tensor, data, byte_size, name);
+            bytes_.discard_range(data_begin_ + info.data_offset, byte_size);
+            return;
+        }
+        // load-peak fix: bounded dtype conversion for app embedding // wangqi modified 2026-12-18
+        if (set_backend_tensor_converted_in_chunks(tensor, name, data, byte_size, info.type, shape, type)) {
             bytes_.discard_range(data_begin_ + info.data_offset, byte_size);
             return;
         }

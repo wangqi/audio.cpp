@@ -3,6 +3,8 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/transformers/causal_decoder_runtime.h"
 #include "engine/framework/sampling/hf_sampler.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <chrono>
@@ -392,6 +394,9 @@ struct MiniMaxMusic3ArRuntime::Impl {
         double feedback_ms = 0.0;
         double lm_ms = 0.0;
         for (int64_t frame = 0; frame <= target_frames; ++frame) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            if (frame % 8 == 0) runtime::RunControl::report("lm", frame, target_frames);
+            runtime::RunControl::check();
             const auto t_sem = Clock::now();
             const int32_t token = sample_semantic_token(
                 prompt,

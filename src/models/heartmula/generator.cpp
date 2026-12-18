@@ -1,6 +1,8 @@
 #include "engine/models/heartmula/generator.h"
 
 #include "engine/framework/sampling/torch_random.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <cmath>
@@ -399,6 +401,9 @@ HeartMuLaGeneratedFrames generate_heartmula_frames(
     append_first_branch_frame(out, current_frame, config);
 
     for (int64_t frame_index = 0; frame_index < max_audio_frames; ++frame_index) {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        if (frame_index % 8 == 0) runtime::RunControl::report("lm", frame_index, max_audio_frames);
+        runtime::RunControl::check();
         auto next_embeddings = mula.merge_frame_embeddings(next_frame_embedding_inputs(current_frame, encoding.batch_size, config));
         auto next_backbone = mula.backbone_cached_step(
             next_embeddings.values,
@@ -419,6 +424,8 @@ HeartMuLaGeneratedFrames generate_heartmula_frames(
         }
         append_first_branch_frame(out, current_frame, config);
     }
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    runtime::RunControl::report("lm", max_audio_frames, max_audio_frames);
     const uint64_t ar_offset_blocks = engine::sampling::torch_cuda_tensor_iterator_offset_blocks(
         static_cast<uint64_t>(config.audio_vocab_size),
         policy);

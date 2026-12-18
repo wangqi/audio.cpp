@@ -594,6 +594,8 @@ add_library(engine_core OBJECT
     src/framework/runtime/options.cpp
     src/framework/runtime/session_base.cpp
     src/framework/runtime/workspace.cpp
+    # cancel and progress for app embedding # wangqi modified 2026-12-18
+    src/framework/runtime/run_control.cpp
     src/framework/midi/midi_file.cpp
     src/framework/io/filesystem.cpp
     src/framework/io/disk_cache.cpp

@@ -11,6 +11,8 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/sampling/torch_random.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <ggml-alloc.h>
 
@@ -1227,6 +1229,9 @@ std::vector<runtime::AudioBuffer> StableAudioSameRuntime::decode(
     std::vector<float> chunk_latent(static_cast<size_t>(batch * config.latent_dim * graph_latents));
     SameDecodeTimings timings;
     for (size_t chunk_index = 0; chunk_index < starts.size(); ++chunk_index) {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::checkpoint(
+            "decode", static_cast<int64_t>(chunk_index), static_cast<int64_t>(starts.size()));
         const int64_t start = starts[chunk_index];
         const auto latent_start = Clock::now();
         const int64_t source_latents = std::min<int64_t>(graph_latents, latent_tokens - start);
@@ -1264,6 +1269,9 @@ std::vector<runtime::AudioBuffer> StableAudioSameRuntime::decode(
         }
         timings.output_pack += engine::debug::elapsed_ms(pack_start, Clock::now());
     }
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    runtime::RunControl::report(
+        "decode", static_cast<int64_t>(starts.size()), static_cast<int64_t>(starts.size()));
     engine::debug::timing_log_scalar("stable_audio.same_decode.chunk_count", static_cast<double>(starts.size()));
     engine::debug::timing_log_scalar("stable_audio.same_decode.host.chunk_latent_ms", timings.chunk_latent);
     engine::debug::timing_log_scalar("stable_audio.same_decode.host.bottleneck_noise_ms", timings.bottleneck_noise);

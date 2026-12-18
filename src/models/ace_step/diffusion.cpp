@@ -14,6 +14,8 @@
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "helper_utils.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -1739,6 +1741,8 @@ public:
         bool switched_to_non_cover = false;
         const auto sampling_loop_start = Clock::now();
         for (size_t i = 0; i < schedule.size(); ++i) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::checkpoint("dit", static_cast<int64_t>(i), static_cast<int64_t>(schedule.size()));
             if (!switched_to_non_cover &&
                 options.audio_cover_strength < 1.0F &&
                 static_cast<int64_t>(i) >= cover_steps) {
@@ -1887,6 +1891,9 @@ public:
             }
             previous_velocity = velocity;
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::report(
+            "dit", static_cast<int64_t>(schedule.size()), static_cast<int64_t>(schedule.size()));
         engine::debug::timing_log_scalar(
             "ace_step.diffusion.sampling_loop_ms",
             engine::debug::elapsed_ms(sampling_loop_start, Clock::now()));

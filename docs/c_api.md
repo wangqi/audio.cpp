@@ -306,6 +306,46 @@ Sessions created in streaming mode or for families without native batching retur
 `0` from `audiocpp_session_supports_batch()` and `AUDIOCPP_ERR_NOT_AVAILABLE`
 from both batch execution functions.
 
+<!-- cancel and progress for app embedding // wangqi modified 2026-12-18 -->
+## Cancel and progress
+
+Added in ABI 0.8. Two optional per-session callbacks cover
+`audiocpp_session_run()` and `audiocpp_session_prepare()`; both are invoked on
+the calling thread.
+
+```c
+static int should_stop(void * user_data) {             /* nonzero = stop now */
+    return atomic_load((atomic_int *)user_data);
+}
+static void on_progress(const char * stage, int step, int total, void * user_data) {
+    /* stage is borrowed for this call; total 0 = indeterminate */
+}
+
+audiocpp_session_set_abort_callback(session, should_stop, &cancel_flag);
+audiocpp_session_set_progress_callback(session, on_progress, ctx);
+if (audiocpp_session_run(session, request, &result) == AUDIOCPP_ERR_CANCELLED) {
+    /* no result; the session is reusable and the next run starts clean */
+}
+```
+
+- The engine polls the abort callback at model checkpoints (a decoded token, a
+  solver step, a decoder tile, each uploaded weight tensor); keep it cheap.
+  A single backend graph is never interrupted, so the cancel latency is the
+  longest graph between two checkpoints.
+- Stages used by the music families: `load` (weights uploaded inside the call,
+  step = MiB so far, total 0), `planner_meta` and `planner` (ACE-Step; total =
+  the code budget), `text_encoder`, `dit` (per solver step), `vae_decode`
+  (ACE-Step, per tile), `decode` (Stable Audio, HeartMuLa), `lm` (HeartMuLa,
+  MiniMax Music 3), `flow` (MiniMax Music 3 when its flow runs on the calling
+  thread). Steps are monotonic within a stage of one run; HeartMuLa's chunked
+  long songs restart per chunk.
+- Internally the C API installs `engine::runtime::RunControl::Scope`
+  (`include/engine/framework/runtime/run_control.h`) for the call; model code
+  calls `RunControl::checkpoint(stage, step, total)`, a no-op without a scope.
+- Weight upload of ACE-Step on Metal now happens stage by stage inside the run
+  (`audiocpp_session_prepare` no longer loads every stage up front there), so
+  the planner is never resident beside the DiT, VAE and text-encoder weights.
+
 ## Streaming
 
 Pull-based, mirroring `IStreamingVoiceTaskSession`. No callback crosses the FFI
@@ -447,6 +487,7 @@ another backend through the ABI:
 | `audiocpp_c_api_path` | nothing (in-repo model) | the ABI contract, offline + streaming |
 | `audiocpp_c_api_model` | downloaded models | real families across TTS / ASR / diarization |
 | `audiocpp_c_api_parity` | models + `audiocpp_cli` | that the C API and the CLI agree |
+| `capi_run_control_test` | `AUDIOCPP_TEST_SA3` (Stable Audio 3 Small Q8) | cancel at the first progress event, rerun after cancel, monotonic progress |
 
 The last two **skip** (CTest exit 77) rather than fail when models are absent, so
 a checkout with no downloads still reports green. Point them at a models root:

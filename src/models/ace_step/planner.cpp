@@ -18,6 +18,8 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/runtime/kv_cache.h"
 #include "engine/models/ace_step/prompt_builder.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <ggml-backend.h>
 #include <ggml-alloc.h>
@@ -2053,11 +2055,18 @@ public:
             key_sources_.push_back(ggml_view_1d(ctx_.get(), out.key.tensor, config.num_key_value_heads * config.head_dim, 0));
             value_sources_.push_back(ggml_view_1d(ctx_.get(), out.value.tensor, config.num_key_value_heads * config.head_dim, 0));
         }
+        // load-peak fix: no host KV staging for app embedding // wangqi modified 2026-12-18
+        // The cache tensors are dense F32 at full capacity, so imports upload the
+        // valid prefix and zero the tail directly instead of building two
+        // capacity-sized host vectors per layer (as heartmula's caches do).
+        runtime::TransformerKVCacheOptions step_cache_options;
+        step_cache_options.direct_import = true;
         step_cache_ = runtime::TransformerKVCache(
             cache_steps_ + 1,
             config.num_key_value_heads * config.head_dim,
             std::move(cache_keys),
-            std::move(cache_values));
+            std::move(cache_values),
+            step_cache_options);
         if (cache_slot_ == nullptr) build_transfer_views(config.num_key_value_heads * config.head_dim);
         x = modules::RMSNormModule({config.hidden_size, config.rms_norm_eps, true, false})
                 .build(ctx, x, {weights.norm, std::nullopt});
@@ -2229,6 +2238,8 @@ PrefillOutput run_decode_graph_prompt_prefill(Qwen3PlannerDecodeGraph & graph, c
     graph.reset_state();
     std::vector<float> logits;
     for (size_t index = 0; index < prompt.input_ids.size(); ++index) {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::check();
         std::vector<int32_t> visible_prefix(
             prompt.attention_mask.begin(),
             prompt.attention_mask.begin() + index);
@@ -3114,6 +3125,11 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
             is_audio_code_token_,
             phase1_constraints_);
         for (int64_t step = 0; step < generation_.max_cot_tokens; ++step) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // The metadata (CoT) phase has no known length: total 0. Cancel is
+            // polled every token, progress every 16.
+            if (step % 16 == 0) runtime::RunControl::report("planner_meta", step, 0);
+            runtime::RunControl::check();
             const int32_t token = constrained_decoder.select_next_token(logits);
             generated.push_back(token);
             constrained_decoder.observe_token(token);
@@ -3283,6 +3299,13 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
             }
         }
         for (int64_t step = 0; step < max_new_tokens; ++step) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // total = the code budget for the requested duration.
+            if (step % 16 == 0) {
+                runtime::RunControl::report(
+                    "planner", std::min<int64_t>(static_cast<int64_t>(generated.size()), desired_codes), desired_codes);
+            }
+            runtime::RunControl::check();
             const auto sampling_start = Clock::now();
             if (use_cfg) {
                 phase2_sampler.write_cfg_logits(
@@ -3327,6 +3350,8 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
             }
             code_decode_graph_step_ms += engine::debug::elapsed_ms(step_start, Clock::now());
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::report("planner", desired_codes, desired_codes);
         engine::debug::trace_log_scalar("ace_step.planner.code.use_cfg", use_cfg);
         engine::debug::trace_log_scalar("ace_step.planner.code.desired_codes", desired_codes);
         engine::debug::timing_log_scalar("ace_step.planner.code.sampling_ms", code_sampling_ms);

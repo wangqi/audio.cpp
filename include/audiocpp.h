@@ -51,7 +51,8 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 
 #define AUDIOCPP_ABI_VERSION_MAJOR 0
-#define AUDIOCPP_ABI_VERSION_MINOR 7
+/* cancel and progress for app embedding // wangqi modified 2026-12-18 */
+#define AUDIOCPP_ABI_VERSION_MINOR 8
 #define AUDIOCPP_ABI_VERSION_PATCH 0
 
 /* Packed as (major << 16) | (minor << 8) | patch. A caller built against a
@@ -76,7 +77,10 @@ typedef enum audiocpp_status {
     AUDIOCPP_ERR_RUNTIME = 4,
     AUDIOCPP_ERR_OUT_OF_MEMORY = 5,
     AUDIOCPP_ERR_OUT_OF_RANGE = 6,
-    AUDIOCPP_ERR_NOT_AVAILABLE = 7
+    AUDIOCPP_ERR_NOT_AVAILABLE = 7,
+    /* cancel and progress for app embedding // wangqi modified 2026-12-18 */
+    /* Added in ABI 0.8: the session's abort callback stopped the call. */
+    AUDIOCPP_ERR_CANCELLED = 8
 } audiocpp_status;
 
 /* Detail for the most recent failure on this thread. Read it immediately after
@@ -312,6 +316,42 @@ AUDIOCPP_API audiocpp_status audiocpp_session_prepare(audiocpp_session * session
 AUDIOCPP_API audiocpp_status audiocpp_session_run(audiocpp_session * session,
                                                   const audiocpp_request * request,
                                                   audiocpp_result ** out_result);
+
+/* cancel and progress for app embedding // wangqi modified 2026-12-18 */
+/* Added in ABI 0.8. Callbacks for audiocpp_session_run and
+ * audiocpp_session_prepare, invoked synchronously on the calling thread.
+ *
+ * The abort callback is polled at the model's checkpoints (a decoded token
+ * batch, a solver step, a decoder tile); returning nonzero stops the call,
+ * which returns AUDIOCPP_ERR_CANCELLED with no result. The session stays
+ * usable: a later run on it starts from scratch. The poll must be cheap (read
+ * an atomic flag); a single backend graph is never interrupted, so the cancel
+ * latency is the longest graph between two checkpoints.
+ *
+ * The progress callback receives a stage name ("planner_meta", "planner",
+ * "text_encoder", "dit", "vae_decode", "decode", "lm", "flow", ...; family
+ * specific, borrowed for the call only), the steps done so far and the total
+ * (0 = indeterminate). Steps are monotonic within one stage of one run; a
+ * family that renders a long song in chunks (HeartMuLa) restarts its stages
+ * per chunk. MiniMax Music 3 renders flow and vocoder on a worker thread while
+ * its LM runs: those report nothing and are polled only when they run on the
+ * caller's thread.
+ *
+ * Weight upload that happens inside the call (most families upload lazily on
+ * the first prepare) reports stage "load": step = MiB uploaded so far in this
+ * call, total 0. Pass NULL to remove a callback. Returns
+ * AUDIOCPP_ERR_INVALID_ARGUMENT for a NULL session. */
+typedef int  (*audiocpp_abort_callback)(void * user_data);
+typedef void (*audiocpp_progress_callback)(const char * stage,
+                                           int step,
+                                           int total,
+                                           void * user_data);
+AUDIOCPP_API audiocpp_status audiocpp_session_set_abort_callback(audiocpp_session * session,
+                                                                 audiocpp_abort_callback callback,
+                                                                 void * user_data);
+AUDIOCPP_API audiocpp_status audiocpp_session_set_progress_callback(audiocpp_session * session,
+                                                                    audiocpp_progress_callback callback,
+                                                                    void * user_data);
 
 /* Added in ABI 0.7. Returns 1 when `session` is an offline session that
  * supports native batching (IBatchedOfflineVoiceTaskSession), and 0 otherwise

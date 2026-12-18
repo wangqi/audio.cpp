@@ -53,6 +53,14 @@ if (AUDIOCPP_BUILD_C_API)
     add_engine_test(capi_session_backend_test tests/unittests/test_capi_session_backend.cpp)
     add_engine_test(capi_session_batch_test tests/unittests/test_capi_session_batch.cpp)
     add_engine_test(capi_stream_callback_test tests/unittests/test_capi_stream_callback.cpp)
+    # cancel and progress for app embedding # wangqi modified 2026-12-18
+    # Pure C client of the ABI; skips (77) unless AUDIOCPP_TEST_SA3 names the
+    # Stable Audio 3 Small Q8 GGUF.
+    add_executable(capi_run_control_test tests/capi/run_control_test.c)
+    target_link_libraries(capi_run_control_test PRIVATE audiocpp)
+    set_target_properties(capi_run_control_test PROPERTIES C_STANDARD 99)
+    add_test(NAME capi_run_control_test COMMAND capi_run_control_test)
+    set_tests_properties(capi_run_control_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # cache_key

@@ -9,10 +9,14 @@
 #include "engine/models/ace_step/repaint.h"
 #include "engine/models/ace_step/request_parser.h"
 #include "engine/models/ace_step/task_route.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+// cancel and progress for app embedding (std::uncaught_exceptions) // wangqi modified 2026-12-18
+#include <exception>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -272,6 +276,18 @@ runtime::RunMode AceStepSession::run_mode() const {
 }
 
 void AceStepSession::prepare(const runtime::SessionPreparationRequest &request) {
+    // load-peak fix: stage-sequenced loads on Metal for app embedding // wangqi modified 2026-12-18
+    // On Metal, run() frees the planner before the DiT stages and frees every
+    // stage at the end of each run, so each run reloads them anyway. Loading
+    // them all here kept the planner (weights + decode workspace) resident
+    // beside the DiT, VAE and text-encoder weights for the whole planning
+    // phase: about 1.4 GB above the generation working set for ACE-Step lite.
+    // run() loads each stage lazily when it reaches it, after the planner is
+    // gone; a planner-skipped run never loads the planner.
+    if (execution_context().backend_type() == core::BackendType::Metal) {
+        mark_prepared();
+        return;
+    }
     ensure_planner();
     if (rewrite_caption_requested(request.options)) {
         mark_prepared();
@@ -287,6 +303,22 @@ void AceStepSession::prepare(const runtime::SessionPreparationRequest &request) 
 runtime::TaskResult AceStepSession::run(const runtime::TaskRequest &request) {
     require_prepared("ACE-Step run()");
     const auto total_start = Clock::now();
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    // A run that unwinds (a cancel or an error) frees the per-run stage
+    // runtimes the way a finished Metal run does, so a cancel leaves no
+    // partial state behind; the next prepare rebuilds them.
+    struct UnwindRelease {
+        AceStepSession & session;
+        int exceptions_at_entry = std::uncaught_exceptions();
+        ~UnwindRelease() {
+            if (std::uncaught_exceptions() <= exceptions_at_entry) return;
+            if (session.execution_context().backend_type() != core::BackendType::Metal) return;
+            session.vae_decoder_.reset();
+            session.diffusion_.reset();
+            session.pre_dit_.reset();
+            session.planner_.reset();
+        }
+    } unwind_release{*this};
 
     const auto parse_start = Clock::now();
     const AceStepRequest ace_request = ace_step_parse_request(request);
@@ -368,12 +400,22 @@ runtime::TaskResult AceStepSession::run(const runtime::TaskRequest &request) {
     apply_request_audio_codes(plan, ace_request);
     validate_task_route_source_input(ace_request, route, plan);
 
+    // load-peak fix: stage-sequenced loads on Metal for app embedding // wangqi modified 2026-12-18
+    // The planner is gone by here. Load the remaining stages in prepare()'s
+    // old order (VAE, pre-DiT, DiT): loading the VAE only after the DiT
+    // released its workspace measured about 0.9 GB more at the VAE stage.
+    // All idempotent; elsewhere than Metal prepare() already did this.
+    ensure_vae_decoder();
     const auto pre_dit_ensure_start = Clock::now();
     ensure_pre_dit();
+    pre_dit_->prepare_runtime();
     engine::debug::timing_log_scalar("ace_step.session.ensure_pre_dit_ms",
                                      engine::debug::elapsed_ms(pre_dit_ensure_start, Clock::now()));
     const auto pre_dit_start = Clock::now();
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    runtime::RunControl::checkpoint("text_encoder", 0, 1);
     AceStepPreDitInputs pre_dit = pre_dit_->prepare(ace_request, route, plan);
+    runtime::RunControl::checkpoint("text_encoder", 1, 1);
     engine::debug::timing_log_scalar("ace_step.session.pre_dit_prepare_ms", engine::debug::elapsed_ms(pre_dit_start, Clock::now()));
 
     const auto diffusion_ensure_start = Clock::now();

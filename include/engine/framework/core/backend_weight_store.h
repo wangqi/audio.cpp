@@ -3,6 +3,8 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/load_progress.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/framework/core/module.h"
 #include "engine/framework/debug/trace.h"
 
@@ -262,6 +264,8 @@ public:
             // finished tensor advances the uploaded-bytes curve.
             engine::core::add_uploaded_weight_bytes(ggml_nbytes(upload.tensor));
             engine::core::emit_weight_upload_progress(name_);
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            engine::runtime::RunControl::add_uploaded_bytes(ggml_nbytes(upload.tensor));
         }
         if (retention_ == UploadRetention::Discard) {
             pending_.clear();

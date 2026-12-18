@@ -4,6 +4,8 @@
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/models/stable_audio/request.h"
 #include "engine/models/stable_audio/sampler.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <chrono>
@@ -326,7 +328,10 @@ runtime::TaskResult StableAudioSession::run(const runtime::TaskRequest & request
         apply_inpaint_conditioning(sampling, inpaint_latents, mask, assets_->config);
     }
     const auto conditioner_start = Clock::now();
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    runtime::RunControl::checkpoint("text_encoder", 0, 1);
     const StableAudioConditioningInputs conditioning_inputs = conditioner_runtime_->encode(conditioning);
+    runtime::RunControl::checkpoint("text_encoder", 1, 1);
     engine::debug::timing_log_scalar(
         "stable_audio.conditioner_ms",
         engine::debug::elapsed_ms(conditioner_start, Clock::now()));

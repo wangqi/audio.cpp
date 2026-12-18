@@ -2,6 +2,8 @@
 
 #include "engine/framework/core/module.h"
 #include "engine/framework/sampling/flow_sampler_runtime.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <cmath>
@@ -193,6 +195,10 @@ public:
         if (condition_ == nullptr) {
             throw std::runtime_error("MiniMax Music 3 flow sampler chunk inputs are not set");
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // A no-op on the pipeline's overlap worker thread (no RunControl there);
+        // active when the flow runs on the caller's thread.
+        runtime::RunControl::checkpoint("flow", input.state.schedule.index, active_schedule_steps_);
         auto denoiser_latent = input.latent;
         if (overlap_ > 0) {
             apply_overlap_prompt(denoiser_latent, input.state.schedule.t);

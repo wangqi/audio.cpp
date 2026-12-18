@@ -9,6 +9,8 @@
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <ggml-backend.h>
 #include <ggml-alloc.h>
@@ -856,7 +858,12 @@ public:
             stitched.samples.reserve(static_cast<size_t>(latents.frames * frame_factor * config.audio_channels));
 
             double chunk_decode_ms = 0.0;
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            const int64_t tile_count = (latents.frames + stride - 1) / stride;
+            int64_t tile_index = 0;
             for (int64_t core_start = 0; core_start < latents.frames; core_start += stride) {
+                // cancel and progress for app embedding // wangqi modified 2026-12-18
+                runtime::RunControl::checkpoint("vae_decode", tile_index++, tile_count);
                 const int64_t core_end = std::min<int64_t>(core_start + stride, latents.frames);
                 const int64_t win_start = std::max<int64_t>(0, core_start - overlap);
                 const int64_t win_end = std::min<int64_t>(latents.frames, core_end + overlap);
@@ -885,13 +892,19 @@ public:
                     decoded.samples.begin() + static_cast<std::ptrdiff_t>(sample_end));
             }
 
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::report("vae_decode", tile_count, tile_count);
             engine::debug::timing_log_scalar("ace_step.vae.decode.chunk_decode_ms", chunk_decode_ms);
             engine::debug::timing_log_scalar(
                 "ace_step.vae.decode.runtime_total_ms",
                 engine::debug::elapsed_ms(total_start, Clock::now()));
             return stitched;
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // Untiled decode is one graph: one event before it, one after.
+        runtime::RunControl::checkpoint("vae_decode", 0, 1);
         runtime::AudioBuffer out = decode_graph_->decode(latents);
+        runtime::RunControl::report("vae_decode", 1, 1);
         engine::debug::timing_log_scalar(
             "ace_step.vae.decode.runtime_total_ms",
             engine::debug::elapsed_ms(total_start, Clock::now()));
