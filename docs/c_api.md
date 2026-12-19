@@ -351,11 +351,13 @@ if (audiocpp_session_run(session, request, &result) == AUDIOCPP_ERR_CANCELLED) {
   RealTime 3: `encode` when accompanying an input (per input block, which also
   runs the frame generation) and `lm` for masked-input generation; cancel is
   checked per frame.
+<!-- SVC encode is sliced since the RMVPE node-slice change // wangqi modified 2026-12-19 -->
 - SoulX-Singer: `dit` per Euler step of each segment (the shared device flow
   sampler; steps restart per segment) and `vae_decode` per segment. SVC adds
-  `encode`, one event per RMVPE pitch window: a window is one graph, so for an
-  input over ~41 s each of its two 8192-frame windows is a ~20 s gap on an M4
-  Pro (Metal) and bounds cancel latency.
+  `encode` per RMVPE feature-graph slice, counted across all pitch windows of a
+  pass (`window * slices + slice` of `window_count * slices`; a second RMVPE
+  pass starts the count over). The longest gap measured was 822 ms on an M4 Pro
+  (Metal), and a cancel landed within 171 ms.
 - YuE2: `planner` (ABC windows) and `lm` (semantic windows) per token, `dit` per
   NAR ODE step across all chunks, `vae_decode` per tile.
 - Internally the C API installs `engine::runtime::RunControl::Scope`
