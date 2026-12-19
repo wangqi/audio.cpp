@@ -37,6 +37,9 @@ namespace {
 
 constexpr const char * kFamily = "ace_music";
 constexpr int64_t kMaxWindowFrames = 768;
+// one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+constexpr int64_t kPlanBudget = 1024;
+constexpr int64_t kAbcBudget = 8192;
 
 // One renderer, with at most one outstanding window per song.
 class RenderWorker {
@@ -99,6 +102,27 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
     sampling::TorchCudaSamplingPolicy sampling_policy_;
     sampling::HfSamplerScratch scratch_;
     int32_t music_first_ = 0, music_last_ = 0, think_end_ = 0, eos_ = 0, im_end_ = 0, text_limit_ = 0;
+    // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+    // The plan, abc and music passes are one LM: report them all as `planner` against the sum of
+    // their token budgets, each pass offset by the budgets before it. `reached` only grows, so a
+    // pass that stops early (think_end_, </abc>, EOS) or a plan retry never moves the bar back.
+    struct LmProgress {
+        int64_t offset = 0, total = 0, reached = 0;
+    } lm_progress_;
+
+    void lm_progress_begin(int64_t total) { lm_progress_ = {0, total, 0}; }
+
+    void lm_progress_report(int64_t step) {
+        auto & p = lm_progress_;
+        p.reached = std::max(p.reached, std::min(p.offset + std::max<int64_t>(step, 0), p.total));
+        runtime::RunControl::report("planner", p.reached, p.total);
+    }
+
+    // Closes a pass: the bar jumps to the end of its budget, the next pass starts there.
+    void lm_progress_finish_pass(int64_t budget) {
+        lm_progress_report(budget);
+        lm_progress_.offset = std::min(lm_progress_.offset + budget, lm_progress_.total);
+    }
 
     int32_t token(const std::string & name) const {
         const auto id = assets_->lm_tokenizer->find_token_id(name);
@@ -155,24 +179,24 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         const auto capacity = (required + kv_cache_alignment_ - 1) / kv_cache_alignment_ * kv_cache_alignment_;
         if (capacity > 24576)
             throw runtime::InvalidRequestError("ACE Music kv_cache_alignment exceeds the 24576-token context after padding");
-        // cancel and progress for app embedding // wangqi modified 2026-12-18
-        // plan and abc are the planner; music is the semantic-token LM.
-        const char * progress_stage = stage == "music" ? "lm" : "planner";
-        runtime::RunControl::checkpoint(progress_stage, 0, maximum);
+        // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+        // Every pass reports `planner` through lm_progress_; the caller closes the pass.
+        lm_progress_report(0);
+        runtime::RunControl::check();
         auto scores = lm_->prefill(ids, depth, capacity, offset, count);
         std::vector<int32_t> generated;
         std::mt19937 random(static_cast<uint32_t>(seed));
         for (int64_t i = 0; i < maximum; ++i) {
-            // cancel and progress for app embedding // wangqi modified 2026-12-18
-            if (i % 8 == 0) runtime::RunControl::report(progress_stage, i, maximum);
+            // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+            if (i % 8 == 0) lm_progress_report(i);
             runtime::RunControl::check();
             const auto selected = sample(scores, generated, stage, seed, random, offset);
             generated.push_back(selected);
             const bool finished = selected == eos_ || selected == im_end_ ||
                                   (stage == "plan" && selected == think_end_) || i + 1 == maximum;
-            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
             // The last consume renders the final window: report the LM done first.
-            if (finished && consume) runtime::RunControl::report(progress_stage, maximum, maximum);
+            if (finished && consume) lm_progress_report(maximum);
             if (consume)
                 consume(selected, finished);
             if (finished)
@@ -182,8 +206,9 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             if (i + 1 < maximum)
                 scores = lm_->step(selected);
         }
-        // cancel and progress for app embedding // wangqi modified 2026-12-18
-        if (!consume) runtime::RunControl::report(progress_stage, maximum, maximum);
+        // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+        // An early stop reports the whole budget, so the fraction only moves forward.
+        lm_progress_report(maximum);
         debug::trace_log_scalar("ace_music." + stage + ".tokens", generated.size());
         return generated;
     }
@@ -460,8 +485,12 @@ private:
         std::string plan;
         io::ConfigMap metadata;
         const auto duration_text = io::json::stringify_number(duration);
+        // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+        // Budgets: plan 1024 (shared by its retries), abc 8192 when scored, music duration * 25 frames.
+        const auto music_budget = static_cast<int64_t>(std::floor(duration * 25));
+        lm_progress_begin(kPlanBudget + (score ? kAbcBudget : 0) + music_budget);
         for (int attempt = 0; attempt < 5; ++attempt) {
-            const auto tokens = sample_stage(chat + plan, "plan", seed, depth, 1024);
+            const auto tokens = sample_stage(chat + plan, "plan", seed, depth, kPlanBudget);
             plan += assets_->lm_tokenizer->decode(tokens);
             const auto end = plan.find("</think>");
             if (end == std::string::npos)
@@ -485,6 +514,8 @@ private:
         }
         if (metadata.empty())
             throw std::runtime_error("ACE Music failed to produce a complete duration-conditioned plan");
+        // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+        lm_progress_finish_pass(kPlanBudget);
         const auto field = [&](const std::string & key) {
             const auto found = metadata.find(key);
             return found == metadata.end() || found->second.empty() || found->second == "unknown" ? "N/A" : found->second;
@@ -501,15 +532,18 @@ private:
         const auto lyric = "# Languages\n" + language + "\n\n# Lyric\n" + lyrics + "<|endoftext|>\n";
         auto prefix = chat + plan;
         if (score) {
-            const auto tokens = sample_stage(prefix + "\n<abc>\n", "abc", seed, depth, 8192);
+            const auto tokens = sample_stage(prefix + "\n<abc>\n", "abc", seed, depth, kAbcBudget);
             auto abc = assets_->lm_tokenizer->decode(tokens);
             const auto end = abc.find("</abc>");
             if (end == std::string::npos)
                 throw std::runtime_error("ACE Music language model did not close its ABC score");
             prefix += "\n<abc>\n" + abc.substr(0, end + 6);
+            // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+            lm_progress_finish_pass(kAbcBudget);
         }
         prefix += "\n\n";
-        const auto maximum = static_cast<int64_t>(std::floor(duration * 25));
+        // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+        const auto maximum = music_budget;
         song.prefix = std::move(prefix);
         song.solver = solver;
         song.seed = seed;
@@ -697,18 +731,20 @@ private:
         for (const auto & prompt : prompts)
             tokens.insert(tokens.end(), prompt.begin(), prompt.begin() + common);
         debug::trace_log_scalar("ace_music.lm.batch_size", batch);
-        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+        // The music pass of the last planned song's bar; its budget is the longest song.
         int64_t progress_total = 0;
         for (const auto & song : songs) progress_total = std::max(progress_total, song.maximum);
-        runtime::RunControl::checkpoint("lm", 0, progress_total);
+        lm_progress_report(0);
+        runtime::RunControl::check();
         auto logits = lm_->prefill(tokens, songs.front().depth, capacity, offset, count, batch);
         std::vector<int32_t> next(batch, eos_);
         std::vector<bool> finished(batch);
         std::vector<float> scores(count);
         size_t remaining = batch;
         for (int64_t pos = common; remaining; ++pos) {
-            // cancel and progress for app embedding // wangqi modified 2026-12-18
-            if ((pos - common) % 8 == 0) runtime::RunControl::report("lm", std::min(pos - common, progress_total), progress_total);
+            // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+            if ((pos - common) % 8 == 0) lm_progress_report(std::min(pos - common, progress_total));
             runtime::RunControl::check();
             for (size_t i = 0; i < batch; ++i) {
                 if (finished[i]) continue;
@@ -726,6 +762,8 @@ private:
             }
             if (remaining) logits = lm_->step(next);
         }
+        // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
+        lm_progress_report(progress_total);
     }
 };
 
