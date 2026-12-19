@@ -8,6 +8,8 @@
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/models/yue2/ar_runtime.h"
 #include "engine/models/yue2/nar_runtime.h"
 
@@ -387,7 +389,10 @@ public:
 
         if (frames <= core_frames + (upscaler ? 2 * halo_frames : 0)) {
             const auto decode_start = Clock::now();
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::checkpoint("vae_decode", 0, 1);
             auto audio = vae->decode(make_planar_tile(0, frames), 1, factor * frames).front();
+            runtime::RunControl::report("vae_decode", 1, 1);
             engine::debug::timing_log_scalar("yue2.vae_decode.tiles", 1);
             engine::debug::timing_log_scalar("yue2.vae_decode.tile_decode_ms", engine::debug::elapsed_ms(decode_start));
             engine::debug::timing_log_scalar("yue2.vae_decode.output_frames", static_cast<int64_t>(audio.samples.size()) / audio.channels);
@@ -404,7 +409,11 @@ public:
         audio.samples.assign(static_cast<size_t>(total_output_frames * audio.channels), 0.0F);
         int64_t tiles = 0;
         double tile_decode_ms = 0.0;
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        const int64_t tile_count = (frames + core_frames - 1) / core_frames;
         for (int64_t start = 0; start < frames; start += core_frames) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::checkpoint("vae_decode", tiles, tile_count);
             const int64_t end = std::min(frames, start + core_frames);
             const int64_t left = std::max<int64_t>(0, start - halo_frames);
             const int64_t right = std::min(frames, end + halo_frames);
@@ -428,6 +437,8 @@ public:
             }
             ++tiles;
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::report("vae_decode", tile_count, tile_count);
         engine::debug::timing_log_scalar("yue2.vae_decode.tiles", tiles);
         engine::debug::timing_log_scalar("yue2.vae_decode.tile_decode_ms", tile_decode_ms);
         engine::debug::timing_log_scalar("yue2.vae_decode.output_frames", total_output_frames);

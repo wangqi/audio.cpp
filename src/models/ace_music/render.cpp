@@ -2,6 +2,8 @@
 // Reference: ACE-Music/ACE-Music-V1-Flash (Apache-2.0),
 // acemusic/backend/pytorch/dit_noise.py and dit_sampling.py.
 #include "engine/models/ace_music/render.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <array>
@@ -111,6 +113,9 @@ std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & 
     std::vector<std::vector<float>> history;
     std::vector<float> nodes;
     for (int64_t step = 0; step < request.steps; ++step) {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // A no-op on render_worker_ (pipeline_overlap, never set by the app).
+        runtime::RunControl::checkpoint("dit", step, request.steps);
         const auto t = static_cast<float>(1.0 - double(step) / request.steps);
         const auto next = static_cast<float>(1.0 - double(step + 1) / request.steps);
         std::vector<float> state(x0.size());
@@ -144,6 +149,8 @@ std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & 
             eps[i] = state[i] + (1 - t) * velocity[i];
         }
     }
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    runtime::RunControl::report("dit", request.steps, request.steps);
     x0.resize(static_cast<size_t>(frames * 128));
     std::copy_n(request.reference.begin(), locked, x0.begin());
     for (int64_t row = 0; row < request.redo; ++row) {

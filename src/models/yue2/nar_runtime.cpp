@@ -15,6 +15,8 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/transformers/decoder.h"
 #include "engine/framework/modules/weight_binding.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <chrono>
@@ -687,10 +689,15 @@ struct Yue2NARRuntime::Impl {
         return graph.run(padded, features);
     }
 
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    // progress_base / progress_total: this chunk's first step in the whole
+    // synthesis and the step count of every chunk together ("dit" events).
     std::vector<float> solve_chunk(
         const Yue2ARDevicePrefixState & ar_state,
         const std::vector<float> & noise,
-        int64_t ode_steps) {
+        int64_t ode_steps,
+        int64_t progress_base = 0,
+        int64_t progress_total = 0) {
         auto state = noise;
         const auto & config = assets->config.model;
         const int64_t frames = static_cast<int64_t>(state.size()) / config.latent_dim;
@@ -701,6 +708,8 @@ struct Yue2NARRuntime::Impl {
         auto & chunk_graph = *graph;
         const float dt = 1.0F / static_cast<float>(ode_steps);
         for (int64_t step = 0; step < ode_steps; ++step) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::checkpoint("dit", progress_base + step, progress_total > 0 ? progress_total : ode_steps);
             const float t = 1.0F - static_cast<float>(step) * dt;
             const auto first = velocity(chunk_graph, ar_state, state, logit_clamped(t));
             std::vector<float> mid(state.size(), 0.0F);
@@ -751,6 +760,9 @@ struct Yue2NARRuntime::Impl {
         int64_t rendered_end = 0;
         double prefill_ms = 0.0;
         double solve_ms = 0.0;
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        const int64_t progress_total = static_cast<int64_t>(ranges.size()) * ode_steps;
+        int64_t progress_base = 0;
         for (const auto & [begin, end] : ranges) {
             std::vector<int32_t> ar_tokens = prefix;
             ar_tokens.reserve(prefix.size() + static_cast<size_t>(end - begin) + 1);
@@ -768,11 +780,15 @@ struct Yue2NARRuntime::Impl {
             auto ar_state = prefill_state(ar_tokens, prefix.size());
             prefill_ms += engine::debug::elapsed_ms(prefill_start);
             const auto solve_start = Clock::now();
-            auto chunk = solve_chunk(ar_state, noise, ode_steps);
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            auto chunk = solve_chunk(ar_state, noise, ode_steps, progress_base, progress_total);
+            progress_base += ode_steps;
             solve_ms += engine::debug::elapsed_ms(solve_start);
             detail::blend_nar_chunk(out, chunk, begin, end, rendered_end, config.latent_dim);
             rendered_end = end;
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::report("dit", progress_total, progress_total);
         engine::debug::timing_log_scalar("yue2.nar.synthesize.prefill_state_ms", prefill_ms);
         engine::debug::timing_log_scalar("yue2.nar.synthesize.solve_chunks_ms", solve_ms);
         engine::debug::timing_log_scalar("yue2.nar.synthesize.total_ms", engine::debug::elapsed_ms(total_start));

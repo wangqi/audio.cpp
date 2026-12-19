@@ -7,6 +7,8 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/yaml.h"
 #include "engine/framework/runtime/options.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/streaming_audio.h"
@@ -153,14 +155,24 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         const auto capacity = (required + kv_cache_alignment_ - 1) / kv_cache_alignment_ * kv_cache_alignment_;
         if (capacity > 24576)
             throw runtime::InvalidRequestError("ACE Music kv_cache_alignment exceeds the 24576-token context after padding");
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // plan and abc are the planner; music is the semantic-token LM.
+        const char * progress_stage = stage == "music" ? "lm" : "planner";
+        runtime::RunControl::checkpoint(progress_stage, 0, maximum);
         auto scores = lm_->prefill(ids, depth, capacity, offset, count);
         std::vector<int32_t> generated;
         std::mt19937 random(static_cast<uint32_t>(seed));
         for (int64_t i = 0; i < maximum; ++i) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            if (i % 8 == 0) runtime::RunControl::report(progress_stage, i, maximum);
+            runtime::RunControl::check();
             const auto selected = sample(scores, generated, stage, seed, random, offset);
             generated.push_back(selected);
             const bool finished = selected == eos_ || selected == im_end_ ||
                                   (stage == "plan" && selected == think_end_) || i + 1 == maximum;
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // The last consume renders the final window: report the LM done first.
+            if (finished && consume) runtime::RunControl::report(progress_stage, maximum, maximum);
             if (consume)
                 consume(selected, finished);
             if (finished)
@@ -170,6 +182,8 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             if (i + 1 < maximum)
                 scores = lm_->step(selected);
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        if (!consume) runtime::RunControl::report(progress_stage, maximum, maximum);
         debug::trace_log_scalar("ace_music." + stage + ".tokens", generated.size());
         return generated;
     }
@@ -267,6 +281,11 @@ public:
             if (perf_mode != "off" && perf_mode != "cuda_perf")
                 throw runtime::InvalidRequestError("ACE Music perf_mode must be off or cuda_perf");
             const bool cuda_perf = perf_mode == "cuda_perf";
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // The app never sets perf_mode=cuda_perf or pipeline_overlap: both move the
+            // render onto render_worker_, a thread without the caller's RunControl, so
+            // the dit and vae_decode checkpoints would go silent and cancel would wait
+            // for the whole render.
             const bool offline = task_.mode == runtime::RunMode::Offline;
             const auto overlap_option = runtime::find_option(options().options, {"ace_music.pipeline_overlap", "pipeline_overlap"});
             const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "ace_music.pipeline_overlap");
@@ -498,7 +517,10 @@ private:
         song.maximum = maximum;
         song.steps = steps;
         if (!song.semantic_only) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::checkpoint("text_encoder", 0, 1);
             song.text = encoders_->encode(prompt, lyric);
+            runtime::RunControl::report("text_encoder", 1, 1);
             song.result.audio_output = runtime::AudioBuffer{48000, 2, {}};
         }
         return song;
@@ -675,12 +697,19 @@ private:
         for (const auto & prompt : prompts)
             tokens.insert(tokens.end(), prompt.begin(), prompt.begin() + common);
         debug::trace_log_scalar("ace_music.lm.batch_size", batch);
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        int64_t progress_total = 0;
+        for (const auto & song : songs) progress_total = std::max(progress_total, song.maximum);
+        runtime::RunControl::checkpoint("lm", 0, progress_total);
         auto logits = lm_->prefill(tokens, songs.front().depth, capacity, offset, count, batch);
         std::vector<int32_t> next(batch, eos_);
         std::vector<bool> finished(batch);
         std::vector<float> scores(count);
         size_t remaining = batch;
         for (int64_t pos = common; remaining; ++pos) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            if ((pos - common) % 8 == 0) runtime::RunControl::report("lm", std::min(pos - common, progress_total), progress_total);
+            runtime::RunControl::check();
             for (size_t i = 0; i < batch; ++i) {
                 if (finished[i]) continue;
                 if (pos < static_cast<int64_t>(prompts[i].size())) {

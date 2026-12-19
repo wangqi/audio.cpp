@@ -6,6 +6,8 @@
 #include "engine/framework/modules/packed_linear_weights.h"
 #include "engine/framework/modules/transformers/causal_decoder.h"
 #include "engine/framework/modules/weight_binding.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <array>
@@ -789,6 +791,11 @@ struct Yue2ARRuntime::Impl {
         double refill_prefill_ms = 0.0;
         int64_t refill_count = 0;
         for (int64_t step = static_cast<int64_t>(emitted.size()); step < window.max_tokens; ++step) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // ABC windows are the planner, semantic windows the LM; no final event,
+            // the window's caller starts the next stage.
+            if (step % 8 == 0) runtime::RunControl::report(compact_abc ? "planner" : "lm", step, window.max_tokens);
+            runtime::RunControl::check();
             const auto sample_start = Clock::now();
             const int32_t token = compact_semantic ?
                 sample_semantic_token(decode_result.logits, emitted, window, rng, scratch) :
@@ -921,6 +928,11 @@ struct Yue2ARRuntime::Impl {
         double sample_ms = 0.0;
         double decode_batched_ms = 0.0;
         for (int64_t step = static_cast<int64_t>(emitted.size()); step < window.max_tokens; ++step) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // ABC windows are the planner, semantic windows the LM; no final event,
+            // the window's caller starts the next stage.
+            if (step % 8 == 0) runtime::RunControl::report(compact_abc ? "planner" : "lm", step, window.max_tokens);
+            runtime::RunControl::check();
             if (positive.logits.size() != negative.logits.size() ||
                 (separate_guidance && style.logits.size() != positive.logits.size())) {
                 throw std::runtime_error("Yue2 CFG logits size mismatch");

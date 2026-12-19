@@ -105,6 +105,9 @@ PerfSettings perf_settings_from_options(
         (settings.nar_window_frames > 0 && settings.nar_overlap_frames >= settings.nar_window_frames)) {
         throw std::runtime_error("yue2.nar_overlap_frames must be nonnegative and smaller than yue2.nar_window_frames");
     }
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    // NAR windowing and the prefix cache stay on the caller thread (no worker),
+    // so the RunControl checkpoints still fire; the app sets neither option.
     if (const auto value = runtime::find_option(options.options, {"yue2.nar_prefix_cache"})) {
         settings.nar_prefix_cache = runtime::parse_bool_option(*value, "yue2.nar_prefix_cache");
     }

@@ -7,6 +7,8 @@
 #include "engine/framework/codecs/spectrostream_codec_runtime.h"
 #include "engine/framework/conditioners/musiccoca_runtime.h"
 #include "engine/framework/runtime/options.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
@@ -74,7 +76,15 @@ public:
                 validate_audio(input.sample_rate, input.channels, input.samples);
                 // Feed bounded blocks through the same stateful path used by live input.
                 const size_t block = kFrameSamples * static_cast<size_t>(input.channels);
+                // cancel and progress for app embedding // wangqi modified 2026-12-18
+                // Accompaniment encodes and generates per input block, so one stage
+                // ("encode") counts the blocks; render() checks cancel per frame.
+                const auto block_count = static_cast<int64_t>((input.samples.size() + block - 1) / block);
                 for (size_t offset = 0; offset < input.samples.size(); offset += block) {
+                    // cancel and progress for app embedding // wangqi modified 2026-12-18
+                    const auto block_index = static_cast<int64_t>(offset / block);
+                    if (block_index % 4 == 0) runtime::RunControl::report("encode", block_index, block_count);
+                    runtime::RunControl::check();
                     const size_t end = std::min(input.samples.size(), offset + block);
                     auto audio = ingest(input.sample_rate, input.channels,
                         {input.samples.begin() + static_cast<std::ptrdiff_t>(offset),
@@ -83,14 +93,23 @@ public:
                 }
                 auto tail = flush_input();
                 output.samples.insert(output.samples.end(), tail.samples.begin(), tail.samples.end());
+                // cancel and progress for app embedding // wangqi modified 2026-12-18
+                runtime::RunControl::report("encode", block_count, block_count);
             } else {
+                // cancel and progress for app embedding // wangqi modified 2026-12-18
+                const int64_t total_frames = masked_frames_;
                 while (masked_frames_ > 0) {
+                    // cancel and progress for app embedding // wangqi modified 2026-12-18
+                    const int64_t frame_index = total_frames - masked_frames_;
+                    if (frame_index % 4 == 0) runtime::RunControl::report("lm", frame_index, total_frames);
                     std::array<int32_t, 8> masked;
                     masked.fill(-1);
                     auto frame = render(masked);
                     output.samples.insert(output.samples.end(), frame.samples.begin(), frame.samples.end());
                     --masked_frames_;
                 }
+                // cancel and progress for app embedding // wangqi modified 2026-12-18
+                runtime::RunControl::report("lm", total_frames, total_frames);
             }
             log_finished();
             reset();
@@ -306,6 +325,9 @@ private:
     }
 
     runtime::AudioBuffer render(const std::array<int32_t, 8> & input) {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // One depthformer frame per call; a no-op outside a RunControl scope.
+        runtime::RunControl::check();
         const auto codes = decoder_->step(style_, input, controls_);
         auto decoded = codec_->decode({codes});
         for (auto & value : decoded) {

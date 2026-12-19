@@ -16,6 +16,8 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1055,7 +1057,13 @@ std::vector<float> RmvpePitchExtractorComponent::infer_16k_mono(
     const auto backend = state_->weights.execution_context->backend();
     std::vector<float> feature_window;
     std::vector<float> features(static_cast<size_t>(mel.padded_frames * kRmvpeFeatureDim), 0.0F);
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    // One "encode" event per feature window (a no-op outside a RunControl scope).
+    // A window is one graph of up to ~41 s of audio, so it bounds cancel latency.
+    const int64_t window_count = (mel.padded_frames + feature_step - 1) / feature_step;
     for (int64_t active_start = 0; active_start < mel.padded_frames; active_start += feature_step) {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        engine::runtime::RunControl::checkpoint("encode", active_start / feature_step, window_count);
         const int64_t active_frames =
             std::min<int64_t>(feature_step, mel.padded_frames - active_start);
         const int64_t context_start = std::max<int64_t>(0, active_start - kRmvpeFeatureOverlapFrames);

@@ -7,6 +7,8 @@
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 
 #ifdef ENGINE_ACE_MUSIC_ANE
 #include "ane/decoder.h"
@@ -326,7 +328,12 @@ public:
         const auto last = std::max<int64_t>(0, total - tile_frames);
         const auto stride = tile_frames - assets->decoder_chunk_overlap;
         int64_t position = start_sample;
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        const int64_t tile_count = last == 0 ? 1 : (last + stride - 1) / stride + 1;
+        int64_t tile_index = 0;
         for (int64_t start = 0;; start = std::min(last, start + stride)) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::checkpoint("vae_decode", std::min(tile_index++, tile_count - 1), tile_count);
             const auto end = std::min(total, start + tile_frames);
             const auto stable_end = start == last ? end : end - assets->decoder_chunk_overlap / 2;
             if (stable_end * spl > position) {
@@ -338,6 +345,8 @@ public:
             if (start == last)
                 break;
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::report("vae_decode", tile_count, tile_count);
     }
 };
 

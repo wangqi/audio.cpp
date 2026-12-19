@@ -3,6 +3,8 @@
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/options.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/debug/profiler.h"
 #include <chrono>
@@ -116,7 +118,14 @@ class SvsSession final : public Session {
             throw runtime::InvalidRequestError("SVS metadata has invalid end time");
         runtime::AudioBuffer output{24000, 1, std::vector<float>(static_cast<size_t>(final_ms * 24), 0)};
         uint64_t offset = 0;
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        // Euler steps report "dit" from the shared device flow sampler; the
+        // vocoder pass reports per segment.
+        const auto segment_count = static_cast<int64_t>(segments.size());
+        int64_t segment_index = 0;
         for (const auto &segment : segments) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            runtime::RunControl::check();
             const auto score = parse_score(segment, assets_->phones);
             int shift = options.pitch_shift;
             if (options.auto_pitch_shift && shift == 0) {
@@ -140,7 +149,10 @@ class SvsSession final : public Session {
                 sampling::generate_torch_cuda_randn(static_cast<size_t>(target.frames * 128), options.seed,
                                                     sampling::TorchRandnPrecision::Float32, offset);
             offset += noise.size();
-            const auto wave = model_->decode(model_->denoise(noise, options));
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            const auto mel = model_->denoise(noise, options);
+            runtime::RunControl::checkpoint("vae_decode", segment_index++, segment_count);
+            const auto wave = model_->decode(mel);
             const auto start_ms = segment.require("time").as_array().at(0).as_number();
             if (!std::isfinite(start_ms) || start_ms < 0 || start_ms >= final_ms)
                 throw runtime::InvalidRequestError("SVS metadata has invalid segment start");
@@ -148,6 +160,8 @@ class SvsSession final : public Session {
             std::copy_n(wave.begin(), std::min(wave.size(), output.samples.size() - start),
                         output.samples.begin() + static_cast<std::ptrdiff_t>(start));
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::report("vae_decode", segment_count, segment_count);
         return output;
     }
 };

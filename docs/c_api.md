@@ -341,6 +341,23 @@ if (audiocpp_session_run(session, request, &result) == AUDIOCPP_ERR_CANCELLED) {
   MiniMax Music 3), `flow` (MiniMax Music 3 when its flow runs on the calling
   thread). Steps are monotonic within a stage of one run; HeartMuLa's chunked
   long songs restart per chunk.
+<!-- cancel and progress for app embedding // wangqi modified 2026-12-18 -->
+- ACE Music: `planner` (plan and ABC tokens, total = the token budget),
+  `text_encoder`, `lm` (music tokens, total = duration x 25), `dit` (per solver
+  step of each render window), `vae_decode` (per decoder tile). Its render runs
+  on a worker thread only with `pipeline_overlap` / `perf_mode=cuda_perf`; the
+  checkpoints there are silent, so an embedding app leaves both unset.
+- Magenta RealTime 2: `lm` (per frame, an event every four frames). Magenta
+  RealTime 3: `encode` when accompanying an input (per input block, which also
+  runs the frame generation) and `lm` for masked-input generation; cancel is
+  checked per frame.
+- SoulX-Singer: `dit` per Euler step of each segment (the shared device flow
+  sampler; steps restart per segment) and `vae_decode` per segment. SVC adds
+  `encode`, one event per RMVPE pitch window: a window is one graph, so for an
+  input over ~41 s each of its two 8192-frame windows is a ~20 s gap on an M4
+  Pro (Metal) and bounds cancel latency.
+- YuE2: `planner` (ABC windows) and `lm` (semantic windows) per token, `dit` per
+  NAR ODE step across all chunks, `vae_decode` per tile.
 - Internally the C API installs `engine::runtime::RunControl::Scope`
   (`include/engine/framework/runtime/run_control.h`) for the call; model code
   calls `RunControl::checkpoint(stage, step, total)`, a no-op without a scope.

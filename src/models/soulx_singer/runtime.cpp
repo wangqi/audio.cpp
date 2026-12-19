@@ -13,6 +13,8 @@
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/sampling/torch_random.h"
 #include "engine/framework/runtime/cache_slots.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -348,7 +350,10 @@ runtime::AudioBuffer SoulXSingerRuntime::convert(const runtime::AudioBuffer &inp
     const auto samples = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
         input.samples, input.sample_rate, input.channels, 24000,
         audio::torchaudio_sinc_hann_float32_options());
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    runtime::RunControl::check();
     const auto full_f0 = impl_->pitch_contour(input);
+    runtime::RunControl::check();
     int shift = o.pitch_shift;
     if (o.auto_pitch_shift && shift == 0) {
         const auto median = [](const std::vector<float> &x) {
@@ -407,7 +412,14 @@ runtime::AudioBuffer SoulXSingerRuntime::convert(const runtime::AudioBuffer &inp
     }
     runtime::AudioBuffer result{24000, 1, std::vector<float>(samples.size(), 0)};
     uint64_t offset = 0;
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    // The Euler steps of each segment report "dit" from the shared device flow
+    // sampler; the segment loop reports the vocoder pass per segment.
+    const auto segment_count = static_cast<int64_t>(segments.size());
+    int64_t segment_index = 0;
     for (const auto &segment : segments) {
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::check();
         const auto start = segment.context_begin * 480, end = std::min(samples.size(), segment.end * 480);
         const std::vector<float> f0(full_f0.begin() + static_cast<std::ptrdiff_t>(segment.context_begin),
                                     full_f0.begin() + static_cast<std::ptrdiff_t>(segment.end));
@@ -420,7 +432,10 @@ runtime::AudioBuffer SoulXSingerRuntime::convert(const runtime::AudioBuffer &inp
         auto noise = sampling::generate_torch_cuda_randn(static_cast<size_t>(source.frames * 128), o.seed,
                                                          sampling::TorchRandnPrecision::Float32, offset);
         offset += noise.size();
-        auto wave = decode(denoise(noise, o));
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        auto mel = denoise(noise, o);
+        runtime::RunControl::checkpoint("vae_decode", segment_index++, segment_count);
+        auto wave = decode(mel);
         if (wave.size() < end - start)
             throw std::runtime_error("Vocos returned fewer samples than the SVC segment");
         wave.resize(end - start);
@@ -428,6 +443,8 @@ runtime::AudioBuffer SoulXSingerRuntime::convert(const runtime::AudioBuffer &inp
         std::copy(wave.begin() + static_cast<std::ptrdiff_t>(skip), wave.end(),
                   result.samples.begin() + static_cast<std::ptrdiff_t>(destination));
     }
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    runtime::RunControl::report("vae_decode", segment_count, segment_count);
     return result;
 }
 } // namespace engine::models::soulx_singer

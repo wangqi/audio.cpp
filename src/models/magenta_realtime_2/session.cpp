@@ -5,6 +5,8 @@
 #include "engine/models/magenta_realtime_2/spectrostream.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/runtime/options.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+#include "engine/framework/runtime/run_control.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
@@ -116,6 +118,10 @@ private:
         bool first = true;
         double ar_ms = 0, codec_ms = 0;
         for (int64_t frame = 0; frame < frames; ++frame) {
+            // cancel and progress for app embedding // wangqi modified 2026-12-18
+            // One event per four-frame codec block; a cancel check every frame.
+            if (frame % 4 == 0) runtime::RunControl::report("lm", frame, frames);
+            runtime::RunControl::check();
             if (!piano.empty()) std::copy(piano[static_cast<size_t>(frame)].begin(), piano[static_cast<size_t>(frame)].end(), controls.begin());
             auto phase = std::chrono::steady_clock::now();
             decoder_->condition(style, controls);
@@ -146,6 +152,8 @@ private:
             audio.samples.insert(audio.samples.end(), decoded.begin(), decoded.end());
             pending.clear();
         }
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        runtime::RunControl::report("lm", frames, frames);
         debug::timing_log_scalar("magenta_realtime_2.ar.total_ms", ar_ms);
         debug::timing_log_scalar("magenta_realtime_2.codec.total_ms", codec_ms);
         debug::timing_log_scalar("audio.duration_sec", static_cast<double>(audio.samples.size()) / 96000);
