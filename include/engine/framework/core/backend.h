@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdint>
+// sliced compute for cancel and progress // wangqi modified 2026-12-18
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -155,6 +157,21 @@ ggml_status compute_backend_graph(
     ggml_backend_graph_plan_t plan = nullptr,
     const char * label = nullptr);
 ggml_status compute_backend_sched_graph(ggml_backend_sched_t sched, ggml_cgraph * graph);
+// sliced compute for cancel and progress // wangqi modified 2026-12-18
+// Computes `graph` as consecutive node ranges (ggml_graph_slice): `slices` even
+// ranges, each also cut before every node for which cut_before(node) is true (an
+// expensive node then starts its own range). before_slice(slice, slice_count) runs
+// before each range, so a caller can report progress or stop (by throwing) inside
+// one long graph. The same nodes run in the same order on the same allocation; a
+// backend fusion that would span a cut runs unfused, so callers verify their
+// outputs stay identical.
+ggml_status compute_backend_graph_sliced(
+    ggml_backend_t backend,
+    ggml_cgraph * graph,
+    int slices,
+    const std::function<void(int slice, int slice_count)> & before_slice,
+    const std::function<bool(const ggml_tensor * node)> & cut_before = nullptr,
+    const char * label = nullptr);
 ggml_status compute_backend_graph_async(
     ggml_backend_t backend,
     ggml_cgraph * graph,

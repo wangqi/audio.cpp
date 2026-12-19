@@ -43,6 +43,16 @@ constexpr int64_t kRmvpeFeatureActiveFrames = 4096;
 constexpr int64_t kRmvpeFeatureOverlapFrames = 2048;
 constexpr int64_t kRmvpeFeatureGraphFrames = kRmvpeFeatureActiveFrames + 2 * kRmvpeFeatureOverlapFrames;
 constexpr int64_t kRmvpeGruChunkFrames = 512;
+// cancel and progress for app embedding // wangqi modified 2026-12-18
+// Node-range slices per feature graph inside a RunControl scope (one 8,192-frame
+// window is ~20 s on an M4 Pro), plus a cut before every transpose convolution.
+constexpr int kRmvpeFeatureSlices = 32;
+// Metal: the five decoder transpose convolutions are ~85% of a window, each one
+// node of 3-4 s on an M4 Pro, longer than the 3 s cancel target. They run as this
+// many row bands along the frame axis, each band one node. Every output element
+// keeps all of its input rows and Metal's per-element loop order, so the result
+// is bit-identical to the single node.
+constexpr int64_t kRmvpeTransposeBands = 16;
 
 struct RmvpeMelFilterbank {
     std::vector<float> values;
@@ -229,6 +239,37 @@ TensorValue conv_transpose2d_pytorch_2x(
     const std::string & prefix,
     int64_t out_channels) {
     const auto weight = require_tensor(weights, prefix + ".weight");
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    // Metal: compute the transpose convolution in frame-row bands (kRmvpeTransposeBands)
+    // written into one tensor that already drops output row 0, as the slice below does.
+    const int64_t rows_in = input.shape.dims[2];
+    if (ctx.backend_type == engine::core::BackendType::Metal && rows_in >= 2 * kRmvpeTransposeBands) {
+        const auto weight_cont = contiguous(ctx, weight);
+        const auto input_cont = contiguous(ctx, input);
+        ggml_tensor * x = input_cont.tensor;
+        ggml_tensor * banded = ggml_new_tensor_4d(
+            ctx.ggml, GGML_TYPE_F32, input.shape.dims[3] * 2 + 1, rows_in * 2, out_channels, input.shape.dims[0]);
+        for (int64_t band = 0; band < kRmvpeTransposeBands; ++band) {
+            // Output rows [2*a0, 2*a1) after the row-0 drop are full rows [2*a0+1, 2*a1],
+            // whose input rows are [a0, a1] (stride 2, kernel 3).
+            const int64_t a0 = rows_in * band / kRmvpeTransposeBands;
+            const int64_t a1 = rows_in * (band + 1) / kRmvpeTransposeBands;
+            const int64_t r1 = std::min<int64_t>(a1 + 1, rows_in);
+            ggml_tensor * rows = ggml_cont(ctx.ggml, ggml_view_4d(
+                ctx.ggml, x, x->ne[0], r1 - a0, x->ne[2], x->ne[3], x->nb[1], x->nb[2], x->nb[3], a0 * x->nb[1]));
+            ggml_tensor * part = ggml_conv_transpose_2d_p0(ctx.ggml, weight_cont.tensor, rows, 2);
+            ggml_tensor * kept = ggml_view_4d(
+                ctx.ggml, part, part->ne[0], 2 * (a1 - a0), part->ne[2], part->ne[3],
+                part->nb[1], part->nb[2], part->nb[3], part->nb[1]);
+            banded = ggml_set_inplace(
+                ctx.ggml, banded, kept, banded->nb[1], banded->nb[2], banded->nb[3], 2 * a0 * banded->nb[1]);
+        }
+        auto full = engine::core::wrap_tensor(
+            banded,
+            TensorShape::from_dims({input.shape.dims[0], out_channels, rows_in * 2, input.shape.dims[3] * 2 + 1}),
+            GGML_TYPE_F32);
+        return engine::modules::SliceModule({3, 1, input.shape.dims[3] * 2}).build(ctx, full);
+    }
     auto full = engine::core::wrap_tensor(
         ggml_conv_transpose_2d_p0(ctx.ggml, contiguous(ctx, weight).tensor, contiguous(ctx, input).tensor, 2),
         TensorShape::from_dims({input.shape.dims[0], out_channels, input.shape.dims[2] * 2 + 1, input.shape.dims[3] * 2 + 1}),
@@ -924,11 +965,38 @@ struct RmvpePitchExtractorComponent::State {
         }
     }
 
-    void compute_feature() {
+    // cancel and progress for app embedding // wangqi modified 2026-12-18
+    // Reports "encode" (window * slices + slice) of (window_count * slices). Inside a
+    // RunControl scope the graph runs as kRmvpeFeatureSlices node ranges with a
+    // checkpoint before each; outside one it runs as a single graph, as before.
+    void compute_feature(int64_t window, int64_t window_count) {
 #ifdef ENGINE_HAS_CUDA_RMVPE
-        if (feature.native) { feature.native->compute(); return; }
+        if (feature.native) {
+            engine::runtime::RunControl::checkpoint(
+                "encode", window * kRmvpeFeatureSlices, window_count * kRmvpeFeatureSlices);
+            feature.native->compute();
+            return;
+        }
 #endif
-        if (engine::core::compute_backend_graph(weights.execution_context->backend(), feature.graph) != GGML_STATUS_SUCCESS)
+        if (!engine::runtime::RunControl::active()) {
+            if (engine::core::compute_backend_graph(weights.execution_context->backend(), feature.graph) != GGML_STATUS_SUCCESS)
+                throw std::runtime_error("ggml_backend_graph_compute failed for RMVPE feature graph");
+            return;
+        }
+        const ggml_status status = engine::core::compute_backend_graph_sliced(
+            weights.execution_context->backend(),
+            feature.graph,
+            kRmvpeFeatureSlices,
+            [&](int slice, int slice_count) {
+                engine::runtime::RunControl::checkpoint(
+                    "encode",
+                    window * slice_count + slice,
+                    window_count * slice_count);
+            },
+            // Each transpose-convolution band is the slowest node (see kRmvpeTransposeBands).
+            [](const ggml_tensor * node) { return node->op == GGML_OP_CONV_TRANSPOSE_2D; },
+            "rmvpe.feature");
+        if (status != GGML_STATUS_SUCCESS)
             throw std::runtime_error("ggml_backend_graph_compute failed for RMVPE feature graph");
     }
 
@@ -1058,12 +1126,9 @@ std::vector<float> RmvpePitchExtractorComponent::infer_16k_mono(
     std::vector<float> feature_window;
     std::vector<float> features(static_cast<size_t>(mel.padded_frames * kRmvpeFeatureDim), 0.0F);
     // cancel and progress for app embedding // wangqi modified 2026-12-18
-    // One "encode" event per feature window (a no-op outside a RunControl scope).
-    // A window is one graph of up to ~41 s of audio, so it bounds cancel latency.
+    // compute_feature reports "encode" per window slice (a no-op outside a RunControl scope).
     const int64_t window_count = (mel.padded_frames + feature_step - 1) / feature_step;
     for (int64_t active_start = 0; active_start < mel.padded_frames; active_start += feature_step) {
-        // cancel and progress for app embedding // wangqi modified 2026-12-18
-        engine::runtime::RunControl::checkpoint("encode", active_start / feature_step, window_count);
         const int64_t active_frames =
             std::min<int64_t>(feature_step, mel.padded_frames - active_start);
         const int64_t context_start = std::max<int64_t>(0, active_start - kRmvpeFeatureOverlapFrames);
@@ -1080,7 +1145,8 @@ std::vector<float> RmvpePitchExtractorComponent::infer_16k_mono(
             context_frames,
             feature_window);
         engine::core::write_tensor_f32(state_->feature.input, feature_window);
-        state_->compute_feature();
+        // cancel and progress for app embedding // wangqi modified 2026-12-18
+        state_->compute_feature(active_start / feature_step, window_count);
         const auto feature_output = engine::core::read_tensor_f32(state_->feature.output);
         copy_feature_rows(feature_output, active_offset, active_frames, features, active_start);
     }

@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+// sliced compute for cancel and progress // wangqi modified 2026-12-18
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <stdexcept>
@@ -948,6 +950,66 @@ ggml_status compute_backend_graph(
     return plan != nullptr
         ? ggml_backend_graph_plan_compute(backend, plan)
         : ggml_backend_graph_compute(backend, graph);
+}
+
+// sliced compute for cancel and progress // wangqi modified 2026-12-18
+ggml_status compute_backend_graph_sliced(
+    ggml_backend_t backend,
+    ggml_cgraph * graph,
+    int slices,
+    const std::function<void(int slice, int slice_count)> & before_slice,
+    const std::function<bool(const ggml_tensor * node)> & cut_before,
+    const char * label) {
+    if (backend == nullptr || graph == nullptr) {
+        return GGML_STATUS_FAILED;
+    }
+#ifndef NDEBUG
+    if (backend_graph_validation_enabled()) {
+        validate_backend_graph_supported(backend, graph, label);
+    } else {
+        (void)label;
+    }
+#else
+    (void)label;
+#endif
+    const int n_nodes = ggml_graph_n_nodes(graph);
+    const int even = std::max(1, std::min(slices, n_nodes));
+    std::vector<int> bounds;
+    bounds.reserve(static_cast<size_t>(even) + 1);
+    for (int i = 0; i <= even; ++i) {
+        bounds.push_back(static_cast<int>(static_cast<int64_t>(n_nodes) * i / even));
+    }
+    if (cut_before) {
+        for (int i = 1; i < n_nodes; ++i) {
+            if (cut_before(ggml_graph_node(graph, i))) {
+                bounds.push_back(i);
+            }
+        }
+        std::sort(bounds.begin(), bounds.end());
+        bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+    }
+    const int slice_count = std::max(1, static_cast<int>(bounds.size()) - 1);
+    // Holds the slice headers only (ggml_graph_slice: public API, fresh uid per view).
+    ggml_init_params params{
+        static_cast<size_t>(slice_count) * ggml_graph_overhead_custom(0, false), nullptr, true};
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> views(ggml_init(params), &ggml_free);
+    if (views == nullptr) {
+        return GGML_STATUS_ALLOC_FAILED;
+    }
+    for (int slice = 0; slice < slice_count; ++slice) {
+        if (before_slice) {
+            before_slice(slice, slice_count);
+        }
+        if (static_cast<size_t>(slice) + 1 >= bounds.size() || bounds[slice + 1] <= bounds[slice]) {
+            continue;
+        }
+        ggml_cgraph * view = ggml_graph_slice(views.get(), graph, bounds[slice], bounds[slice + 1]);
+        const ggml_status status = ggml_backend_graph_compute(backend, view);
+        if (status != GGML_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return GGML_STATUS_SUCCESS;
 }
 
 ggml_status compute_backend_sched_graph(ggml_backend_sched_t sched, ggml_cgraph * graph) {
