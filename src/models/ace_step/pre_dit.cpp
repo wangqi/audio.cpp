@@ -430,12 +430,14 @@ AceStepPreDitRuntime::AceStepPreDitRuntime(
     std::shared_ptr<const AceStepDitWeightsRuntime> dit_weights_runtime,
     assets::TensorStorageType dit_weight_storage_type,
     assets::TensorStorageType vae_encoder_weight_storage_type,
-    assets::TensorStorageType text_encoder_weight_storage_type)
+    assets::TensorStorageType text_encoder_weight_storage_type,
+    AceStepVAEEncodeConfig vae_encode_config)
     : assets_(std::move(assets)),
       dit_weights_runtime_(std::move(dit_weights_runtime)),
       dit_weight_storage_type_(dit_weight_storage_type),
       vae_encoder_weight_storage_type_(vae_encoder_weight_storage_type),
       text_encoder_weight_storage_type_(text_encoder_weight_storage_type),
+      vae_encode_config_(vae_encode_config),
       tokenizer_(assets_),
       execution_(&execution) {
     if (assets_ == nullptr) {
@@ -655,6 +657,13 @@ AceStepPreDitInputs AceStepPreDitRuntime::prepare(
                 silence_latent_frames_,
                 silence_latent_channels_);
             out.lm_hints_25hz = detokenizer_->decode_audio_codes(cover_audio_codes);
+            // cover peak for 8 GB devices // wangqi modified 2026-12-28
+            // Both graphs and the tokenizer weights stayed resident under the condition encoder, the largest
+            // graph of this phase. A Metal run rebuilds every stage anyway, as it does the VAE encoder.
+            if (execution_->backend_type() == core::BackendType::Metal) {
+                cover_tokenizer_.reset();
+                detokenizer_->release_runtime_graphs();
+            }
         } else {
             engine::debug::timing_log_scalar("ace_step.pre_dit.ensure_cover_tokenizer_ms", 0.0);
             out.lm_hints_25hz = silence_latents;
@@ -781,7 +790,11 @@ void AceStepPreDitRuntime::ensure_vae_encoder() const {
         vae_encoder_ = std::make_unique<AceStepVAEEncoderRuntime>(
             assets_,
             *execution_,
-            vae_encoder_weight_storage_type_);
+            vae_encoder_weight_storage_type_,
+            // encoder window for 8 GB devices // wangqi modified 2026-12-28
+            256ull * 1024ull * 1024ull,
+            64ull * 1024ull * 1024ull,
+            vae_encode_config_);
     }
 }
 

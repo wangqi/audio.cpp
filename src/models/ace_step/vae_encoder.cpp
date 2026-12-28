@@ -13,10 +13,16 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace engine::models::ace_step::vae_common {
 namespace {
+
+// encoder window for 8 GB devices // wangqi modified 2026-12-28
+// The encoder sees about 7 latent frames to each side; 16 keeps a window's kept part free of its edges.
+constexpr int64_t kEncodeTileOverlapFrames = 16;
+constexpr int64_t kMinEncodeTileFrames = 4 * kEncodeTileOverlapFrames;
 
 core::TensorValue build_encoder_block(
     core::ModuleBuildContext & ctx,
@@ -300,13 +306,21 @@ AceStepVAEEncoderRuntimeCore::AceStepVAEEncoderRuntimeCore(
     core::BackendType backend_type,
     int threads,
     std::shared_ptr<const VAEEncoderWeights> weights,
-    size_t graph_arena_bytes)
+    size_t graph_arena_bytes,
+    AceStepVAEEncodeConfig encode_config)
     : assets_(std::move(assets)),
       backend_(backend),
       backend_type_(backend_type),
       threads_(threads),
       weights_(std::move(weights)),
-      graph_arena_bytes_(graph_arena_bytes) {}
+      graph_arena_bytes_(graph_arena_bytes),
+      encode_config_(encode_config) {
+    // encoder window for 8 GB devices // wangqi modified 2026-12-28
+    if (encode_config_.tile_frames.has_value() && *encode_config_.tile_frames < kMinEncodeTileFrames) {
+        throw std::runtime_error("ace_step.vae_encode_tile_frames must be at least " +
+                                 std::to_string(kMinEncodeTileFrames));
+    }
+}
 
 void AceStepVAEEncoderRuntimeCore::ensure_graph(int64_t audio_frames) {
     if (graph_ && graph_->can_run(audio_frames)) {
@@ -333,8 +347,17 @@ AceStepLatents AceStepVAEEncoderRuntimeCore::encode(
         audio.samples.empty()) {
         throw std::runtime_error("ACE-Step VAE encoder requires stereo 48k audio input");
     }
-    constexpr int64_t kChunkFrames = 30 * 48000;
-    constexpr int64_t kChunkOverlapFrames = 2 * 48000;
+    // encoder window for 8 GB devices // wangqi modified 2026-12-28
+    // The graph takes about 6.4 MB per latent frame on Metal, so the fixed 30 s window allocated 4.8 GB. A
+    // smaller window is cut on the latent grid with more context per side than the encoder can see, so its
+    // latents equal those of the 30 s windows. Without the option nothing changes.
+    const int64_t latent_hop_frames = audio_frames_per_latent(assets_->config.vae);
+    const int64_t kChunkFrames = encode_config_.tile_frames.has_value()
+        ? *encode_config_.tile_frames * latent_hop_frames
+        : 30 * 48000;
+    const int64_t kChunkOverlapFrames = encode_config_.tile_frames.has_value()
+        ? kEncodeTileOverlapFrames * latent_hop_frames
+        : 2 * 48000;
     const int64_t total_frames =
         static_cast<int64_t>(audio.samples.size() / static_cast<size_t>(audio.channels));
     std::vector<float> noise_override;
@@ -363,9 +386,6 @@ AceStepLatents AceStepVAEEncoderRuntimeCore::encode(
     if (stride <= 0) {
         throw std::runtime_error("ACE-Step VAE encoder chunked stride must be positive");
     }
-    if (!noise_override.empty()) {
-        throw std::runtime_error("ACE-Step controlled VAE encode noise is not implemented for chunked source audio");
-    }
     AceStepLatents stitched = {};
     const int64_t num_steps = (total_frames + stride - 1) / stride;
     double latent_hop = 0.0;
@@ -389,7 +409,17 @@ AceStepLatents AceStepVAEEncoderRuntimeCore::encode(
         ensure_graph(window_frames);
         ensure_graph_ms += engine::debug::elapsed_ms(ensure_start, Clock::now());
         const auto chunk_start = Clock::now();
-        AceStepLatents tile = graph_->encode(window, seed, noise_offset);
+        // controlled noise for chunked source audio // wangqi modified 2026-12-28
+        // The file holds the noise of the whole source, frame by frame; each window reads its own part.
+        std::vector<float> window_noise;
+        if (!noise_override.empty()) {
+            const size_t skip = std::min(
+                noise_override.size(),
+                static_cast<size_t>(win_start / latent_hop_frames * assets_->config.vae.encoder_hidden_size / 2));
+            window_noise.assign(noise_override.begin() + static_cast<std::ptrdiff_t>(skip), noise_override.end());
+        }
+        AceStepLatents tile = graph_->encode(
+            window, seed, noise_offset, noise_override.empty() ? nullptr : &window_noise);
         chunk_encode_ms += engine::debug::elapsed_ms(chunk_start, Clock::now());
         if (stitched.channels == 0) {
             stitched.channels = tile.channels;
@@ -436,7 +466,8 @@ public:
         core::ExecutionContext & execution,
         assets::TensorStorageType weight_storage_type,
         size_t graph_arena_bytes,
-        size_t weight_context_bytes)
+        size_t weight_context_bytes,
+        AceStepVAEEncodeConfig encode_config)
         : assets_(require_assets(std::move(assets))),
           backend_(require_backend(execution)),
           backend_type_(execution.backend_type()),
@@ -450,7 +481,8 @@ public:
                   backend_type_,
                   threads_,
                   weights_,
-                  graph_arena_bytes)) {
+                  graph_arena_bytes,
+                  encode_config)) {
         assets_->vae_weights->release_storage();
     }
 
@@ -491,13 +523,15 @@ AceStepVAEEncoderRuntime::AceStepVAEEncoderRuntime(
     core::ExecutionContext & execution,
     assets::TensorStorageType weight_storage_type,
     size_t graph_arena_bytes,
-    size_t weight_context_bytes)
+    size_t weight_context_bytes,
+    AceStepVAEEncodeConfig encode_config)
     : impl_(std::make_unique<Impl>(
           std::move(assets),
           execution,
           weight_storage_type,
           graph_arena_bytes,
-          weight_context_bytes)) {}
+          weight_context_bytes,
+          encode_config)) {}
 
 AceStepVAEEncoderRuntime::~AceStepVAEEncoderRuntime() = default;
 

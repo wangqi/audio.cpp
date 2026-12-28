@@ -225,6 +225,7 @@ audiocpp_cli --task gen --family ace_step --model models/Ace-Step1.5 --backend c
 | `ace_step.perf_mode` | `off`, `cuda_perf` | `off` | `cuda_perf` enables the three CUDA planner options above and selects VAE tiles of 1024 latent frames with 64-frame overlap per side. Explicit options override the preset. |
 | `ace_step.vae_tile_frames` | positive integer | backend policy | Maximum latent frames evaluated per VAE tile. `cuda_perf` sets 1024. |
 | `ace_step.vae_tile_overlap_frames` | non-negative integer | backend policy | Context per side, in latent frames; must be less than half the tile capacity. `cuda_perf` sets 64. |
+| `ace_step.vae_encode_tile_frames` | integer >= 64 | half of `ace_step.vae_tile_frames` when that is set, else 30 s windows | Encoder window in latent frames (25 per second), 16 frames of context per side included. Repaint, cover and reference audio use it. The encoder graph takes about 6.4 MB per frame on Metal (4.8 GB for 30 s); the latents do not depend on it apart from the sampling noise. |
 | `ace_step.mem_saver` | bool | `false` | Release staged graph/cache state after request phases to reduce resident VRAM. Later requests may rebuild released graphs. |
 
 ## DiT Performance

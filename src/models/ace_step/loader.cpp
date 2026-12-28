@@ -101,6 +101,8 @@ runtime::ModelCliInterface cli(const AceStepAssets &) {
         {"ace_step.perf_mode", "off|cuda_perf", "Performance preset; cuda_perf enables CUDA planner fused projections, F16 decode and independent CFG prefill, and VAE tiles of 1024 frames with 64-frame overlap per side. Can change generated codes and VRAM; does not change weight precision. Explicit options override the preset.", false, "off"},
         {"ace_step.vae_tile_frames", "int", "VAE tile capacity in latent frames. Unset keeps backend defaults; 1024 with cuda_perf. Explicit values override the preset.", false, std::nullopt, "1"},
         {"ace_step.vae_tile_overlap_frames", "int", "VAE overlap per side in latent frames; must be non-negative and less than half the tile capacity. Unset uses backend defaults; 64 with cuda_perf. Explicit values override the preset.", false, std::nullopt, "0"},
+        // encoder window for 8 GB devices // wangqi modified 2026-12-28
+        {"ace_step.vae_encode_tile_frames", "int", "VAE encoder window in latent frames (25 per second), context included, for source and reference audio. Unset uses half of ace_step.vae_tile_frames (64 to 750) when that is set, else 30 second windows.", false, std::nullopt, "64"},
         {"ace_step.mem_saver", "true|false", "Release staged graphs and caches between phases; later requests may rebuild them. Default false; legacy mem_saver remains accepted.", false, "false"},
     };
     out.load_options = {

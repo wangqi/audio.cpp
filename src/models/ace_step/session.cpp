@@ -60,6 +60,20 @@ AceStepVAEDecodeConfig vae_decode_config_from_options(const runtime::SessionOpti
     return config;
 }
 
+// encoder window for 8 GB devices // wangqi modified 2026-12-28
+// Repaint, cover and a reference track encode audio while the decoder, text encoder and DiT weights are resident.
+// A caller that limits the decoder tile gets half that tile for the encoder: about the same memory per frame, but
+// its own weights and the load leftovers come on top. Without either option the 30 s windows stay.
+AceStepVAEEncodeConfig vae_encode_config_from_options(const runtime::SessionOptions & options) {
+    AceStepVAEEncodeConfig config;
+    if (const auto value = runtime::parse_i64_option(options.options, {"ace_step.vae_encode_tile_frames"})) {
+        config.tile_frames = *value;
+    } else if (const auto tile = runtime::parse_i64_option(options.options, {"ace_step.vae_tile_frames"})) {
+        config.tile_frames = std::clamp<int64_t>(*tile / 2, 64, 750);
+    }
+    return config;
+}
+
 std::shared_ptr<const AceStepAssets> require_assets(std::shared_ptr<const AceStepAssets> assets) {
     if (assets == nullptr) {
         throw std::runtime_error("ACE-Step session requires assets");
@@ -254,7 +268,8 @@ AceStepSession::AceStepSession(runtime::TaskSpec task, runtime::SessionOptions o
       dit_weight_storage_type_(dit_weight_type_from_options(RuntimeSessionBase::options())),
       vae_weight_storage_type_(weight_type_from_options(RuntimeSessionBase::options(), "ace_step.vae_weight_type")),
       mem_saver_(mem_saver_from_options(RuntimeSessionBase::options())),
-      vae_decode_config_(vae_decode_config_from_options(RuntimeSessionBase::options())) {
+      vae_decode_config_(vae_decode_config_from_options(RuntimeSessionBase::options())),
+      vae_encode_config_(vae_encode_config_from_options(RuntimeSessionBase::options())) {
     if (task_.task != runtime::VoiceTaskKind::AudioGeneration) {
         throw std::runtime_error("ACE-Step supports only the gen task");
     }
@@ -523,7 +538,7 @@ void AceStepSession::ensure_pre_dit() {
     if (!pre_dit_) {
         pre_dit_ = std::make_unique<AceStepPreDitRuntime>(execution_context(), assets_, dit_weights_runtime_,
                                                           dit_weight_storage_type_, vae_weight_storage_type_,
-                                                          text_encoder_weight_storage_type_);
+                                                          text_encoder_weight_storage_type_, vae_encode_config_);
     }
 }
 

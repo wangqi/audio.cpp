@@ -26,7 +26,8 @@ public:
         std::shared_ptr<const AceStepDitWeightsRuntime> dit_weights_runtime,
         assets::TensorStorageType dit_weight_storage_type = assets::TensorStorageType::Native,
         assets::TensorStorageType vae_encoder_weight_storage_type = assets::TensorStorageType::Native,
-        assets::TensorStorageType text_encoder_weight_storage_type = assets::TensorStorageType::Native);
+        assets::TensorStorageType text_encoder_weight_storage_type = assets::TensorStorageType::Native,
+        AceStepVAEEncodeConfig vae_encode_config = {});
 
     AceStepPreDitInputs prepare(
         const AceStepRequest & request,
@@ -48,6 +49,7 @@ private:
     assets::TensorStorageType dit_weight_storage_type_ = assets::TensorStorageType::Native;
     assets::TensorStorageType vae_encoder_weight_storage_type_ = assets::TensorStorageType::Native;
     assets::TensorStorageType text_encoder_weight_storage_type_ = assets::TensorStorageType::Native;
+    AceStepVAEEncodeConfig vae_encode_config_;
     AceStepTextTokenizer tokenizer_;
     core::ExecutionContext * execution_ = nullptr;
     mutable std::unique_ptr<AceStepQwen3TextEncoderRuntime> text_encoder_;

@@ -6,6 +6,7 @@
 #include "engine/framework/core/module.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/runtime/session.h"
+#include "engine/models/ace_step/vae_encoder.h"
 #include "engine/models/ace_step/assets.h"
 #include "engine/models/ace_step/types.h"
 
@@ -194,7 +195,8 @@ public:
         core::BackendType backend_type,
         int threads,
         std::shared_ptr<const VAEEncoderWeights> weights,
-        size_t graph_arena_bytes);
+        size_t graph_arena_bytes,
+        AceStepVAEEncodeConfig encode_config = {});
 
     AceStepLatents encode(const runtime::AudioBuffer & audio, uint32_t seed, const std::string & noise_file);
     void release_runtime_graphs();
@@ -208,6 +210,7 @@ private:
     int threads_ = 1;
     std::shared_ptr<const VAEEncoderWeights> weights_;
     size_t graph_arena_bytes_ = 0;
+    AceStepVAEEncodeConfig encode_config_;
     std::unique_ptr<AceStepVAEEncodeGraph> graph_;
 };
 

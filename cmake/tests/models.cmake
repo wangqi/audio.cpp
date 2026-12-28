@@ -41,6 +41,8 @@ endif()
 if (ace_step IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(ace_step_reference_audio_test tests/ace_step/reference_audio.cpp --log)
     add_engine_test_target(ace_step_timbre_cache_probe tests/ace_step/timbre_cache_probe.cpp)
+    # encoder window for 8 GB devices // wangqi modified 2026-12-28
+    add_engine_test_target(ace_step_vae_encode_window tests/ace_step/vae_encode_window.cpp)
 endif()
 
 # ASR timestamp clock contract; explicit checkpoint-dependent invocation.
