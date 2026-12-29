@@ -310,13 +310,19 @@ runtime::TaskResult RoformerSession::run(const runtime::TaskRequest & request) {
         engine::debug::elapsed_ms(chunk_loop_start));
 
     const auto assemble_start = Clock::now();
-    vocals_planar_work_ = result_work_;
+    // The whole-song buffers are about 21 MB per minute of stereo each: free every one as soon as it is used up
+    // (the padded input, the summed windows, the counter) // wangqi modified 2026-12-28
+    std::vector<float>().swap(planar);
+    vocals_planar_work_ = std::move(result_work_);
+    std::vector<float>().swap(result_work_);
     engine::audio::normalize_overlap_added_planar(
         vocals_planar_work_,
         counter_work_,
         output_channels,
         total_length,
         engine::audio::AudioChunkCounterMode::PerLane);
+    // see above // wangqi modified 2026-12-28
+    std::vector<float>().swap(counter_work_);
 
     int64_t final_frames = total_length;
     if (padded_borders) {

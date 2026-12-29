@@ -360,6 +360,13 @@ if (audiocpp_session_run(session, request, &result) == AUDIOCPP_ERR_CANCELLED) {
   (Metal), and a cancel landed within 171 ms.
 - YuE2: `planner` (ABC windows) and `lm` (semantic windows) per token, `dit` per
   NAR ODE step across all chunks, `vae_decode` per tile.
+<!-- cancel and progress of the separators // wangqi modified 2026-12-28 -->
+- Mel-Band RoFormer and BS-RoFormer (task `sep`): `separate` before each chunk,
+  total = the number of overlapping chunks. A cancel stops within one chunk
+  (plus the chunk being prepared on a worker). The stems are named audio:
+  `audiocpp_result_named_audio_count` / `audiocpp_result_named_audio`;
+  `audiocpp_result_audio` has nothing for this task. The families take no
+  request option, so `seed` is refused.
 - Internally the C API installs `engine::runtime::RunControl::Scope`
   (`include/engine/framework/runtime/run_control.h`) for the call; model code
   calls `RunControl::checkpoint(stage, step, total)`, a no-op without a scope.

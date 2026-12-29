@@ -16,6 +16,8 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/core/constant_tensor_cache.h"
+// cancel and progress for app embedding // wangqi modified 2026-12-28
+#include "engine/framework/runtime/run_control.h"
 #include <ggml-backend.h>
 #include <ggml.h>
 #include <algorithm>
@@ -1354,6 +1356,8 @@ void RoformerRuntime::process_chunks(size_t count,
     if (!impl_->pipeline || count < 2) {
         std::vector<float> chunk(samples);
         for (size_t i = 0; i < count; ++i) {
+            // progress and cancel between chunks // wangqi modified 2026-12-28
+            runtime::RunControl::checkpoint("separate", static_cast<int64_t>(i), static_cast<int64_t>(count));
             source(i, chunk);
             sink(i, separate_chunk(chunk));
         }
@@ -1375,6 +1379,9 @@ void RoformerRuntime::process_chunks(size_t count,
     auto pending = launch(0);
     std::future<std::vector<float>> reconstructed;
     for (size_t i = 0; i < count; ++i) {
+        // progress and cancel between chunks, on the calling thread (the scope is thread local); the pending
+        // futures join when this throws // wangqi modified 2026-12-28
+        runtime::RunControl::checkpoint("separate", static_cast<int64_t>(i), static_cast<int64_t>(count));
         auto prepared = pending.get();
         if (i + 1 < count) pending = launch(i + 1);
         // Copy the reusable graph output before the next inference overwrites it.

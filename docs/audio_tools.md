@@ -369,6 +369,12 @@ Mel-Band RoFormer is wired as a vocal/source-separation model. The CLI uses the 
 | Output | Named separated artifacts under `--out-dir` |
 | Notes | Uses the package overlap count by default; `mel_band_roformer.num_overlap` can lower the overlap for faster inference with a quality tradeoff. CUDA and Vulkan use F32-accumulating Flash Attention; CPU and other backends use the explicit attention path |
 
+<!-- progress, cancel and memory of an embedded run // wangqi modified 2026-12-28 -->
+Through the C API a run reports stage `separate` once per chunk and can be
+cancelled between chunks (`docs/c_api.md`). The graph holds one chunk, so its
+memory does not grow with the song; the whole-song buffers do, and each is freed
+as soon as it is used up.
+
 Multi-stem Mel-Band checkpoints use the same per-stem mask and reconstruction
 path as BS-RoFormer. Their prepared configuration must contain `num_stems`
 ordered `instruments` names. Use the Mel-Band preparation script with the
