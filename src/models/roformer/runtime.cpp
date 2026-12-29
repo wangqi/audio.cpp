@@ -28,6 +28,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <limits>
+#include <map>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -63,6 +65,9 @@ struct AttentionWeights {
     LinearWeights v;
     LinearWeights gates;
     LinearWeights out;
+    // Standard rotary frequency / trained one, as ggml_rope_ext wants it. Empty = the standard table
+    // wangqi modified 2026-12-29
+    std::optional<core::TensorValue> rotary_factors;
 };
 
 struct TransformerLayerWeights {
@@ -78,6 +83,10 @@ struct TransformerBranchWeights {
 struct AxialTransformerWeights {
     TransformerBranchWeights time_branch;
     TransformerBranchWeights freq_branch;
+    // band_map: the linear map instead of the band branch; detail: the map of what pooling leaves out
+    // wangqi modified 2026-12-29
+    std::optional<LinearWeights> band_map;
+    std::optional<LinearWeights> detail;
 };
 
 struct BandSplitWeights {
@@ -87,6 +96,8 @@ struct BandSplitWeights {
 
 struct MaskBandWeights {
     std::vector<LinearWeights> layers;
+    // A low-rank middle layer: this projection down, then layers[1] up // wangqi modified 2026-12-29
+    std::optional<LinearWeights> middle_down;
 };
 
 struct MaskGroupWeights {
@@ -107,8 +118,29 @@ struct MelBandWeights {
     std::vector<BandSplitWeights> band_split;
     std::vector<AxialTransformerWeights> layers;
     std::vector<MaskWeights> masks;
+    std::optional<MaskWeights> split;  // the backing mask of a split head // wangqi modified 2026-12-29
     core::TensorValue final_norm;
 };
+
+// Some checkpoints trained the rotary frequencies; their package keeps the table. Standard ones have none
+// wangqi modified 2026-12-29
+std::optional<core::TensorValue> load_rotary_factors(
+    core::BackendWeightStore & store,
+    const assets_ns::TensorSource & source,
+    const std::string & name,
+    const RoformerArchitectureConfig & config) {
+    if (!source.has_tensor(name)) return std::nullopt;
+    const int64_t count = config.dim_head / 2;
+    auto factors = source.require_f32(name, {count});
+    for (int64_t i = 0; i < count; ++i) {
+        auto & value = factors[static_cast<size_t>(i)];
+        if (!std::isfinite(value) || value == 0.0f) {
+            throw std::runtime_error(name + " has a frequency that is zero or not finite");
+        }
+        value = std::pow(config.rope_theta, -2.0f * static_cast<float>(i) / static_cast<float>(config.dim_head)) / value;
+    }
+    return store.make_f32(core::TensorShape::from_dims({count}), std::move(factors));
+}
 
 MelBandWeights load_mel_band_weights(
     const RoformerAssets & assets,
@@ -145,10 +177,19 @@ MelBandWeights load_mel_band_weights(
     weights.layers.reserve(static_cast<size_t>(config.depth));
     for (int layer = 0; layer < config.depth; ++layer) {
         AxialTransformerWeights axial;
+        const auto & shape = config.layers[static_cast<size_t>(layer)];
         for (int branch = 0; branch < 2; ++branch) {
+            // the linear map in place of the band branch // wangqi modified 2026-12-29
+            if (branch == 1 && shape.band_map) {
+                axial.band_map = binding::linear_from_source(
+                    *weights.store, source, "layers." + std::to_string(layer) + ".1.linear",
+                    storage_type, config.dim, config.dim, true);
+                continue;
+            }
+            const int heads = branch == 0 ? shape.time_heads : config.heads;
             auto & branch_weights = branch == 0 ? axial.time_branch : axial.freq_branch;
             const int depth = branch == 0 ? config.time_transformer_depth : config.freq_transformer_depth;
-            const int64_t branch_hidden_dim = config.dim * config.mlp_expansion_factor;
+            const int64_t branch_hidden_dim = shape.ff_hidden;  // wangqi modified 2026-12-29
             branch_weights.layers.reserve(static_cast<size_t>(depth));
             for (int inner = 0; inner < depth; ++inner) {
                 const std::string attn_prefix =
@@ -158,6 +199,8 @@ MelBandWeights load_mel_band_weights(
 
                 TransformerLayerWeights block;
                 block.attention.norm = weights.store->load_f32_tensor(source, attn_prefix + ".norm.gamma", {config.dim});
+                block.attention.rotary_factors = load_rotary_factors(
+                    *weights.store, source, attn_prefix + ".rotary_embed.freqs", config);  // wangqi modified 2026-12-29
                 const bool pack_qkv_gates = backend_type == core::BackendType::Cuda &&
                     config.impl->cuda_packed_qkv_gates && config.fused_qkv &&
                     (storage_type != assets_ns::TensorStorageType::Native ||
@@ -167,38 +210,40 @@ MelBandWeights load_mel_band_weights(
                     // These projections share the same normalized input. Append
                     // native weight rows to reuse its CUDA quantization and GEMM
                     // launch, keeping the gate bias separate from Q/K/V.
-                    const int64_t qkv_dim = 3 * config.heads * config.dim_head;
+                    const int64_t qkv_dim = 3 * heads * config.dim_head;
                     auto packed = source.require_tensor(
                         attn_prefix + ".to_qkv.weight", storage_type, {qkv_dim, config.dim});
                     auto gate_weight = source.require_tensor(
-                        attn_prefix + ".to_gates.weight", storage_type, {config.heads, config.dim});
+                        attn_prefix + ".to_gates.weight", storage_type, {heads, config.dim});
                     packed.bytes.insert(packed.bytes.end(), gate_weight.bytes.begin(), gate_weight.bytes.end());
                     LinearWeights projection;
                     projection.weight = weights.store->make_tensor(
-                        core::TensorShape::from_dims({qkv_dim + config.heads, config.dim}),
+                        core::TensorShape::from_dims({qkv_dim + heads, config.dim}),
                         packed.type, packed.bytes.data(), packed.bytes.size());
                     block.attention.qkv_gates = std::move(projection);
                     block.attention.gates.bias = weights.store->load_f32_tensor(
-                        source, attn_prefix + ".to_gates.bias", {config.heads});
+                        source, attn_prefix + ".to_gates.bias", {heads});
                 } else if (config.fused_qkv) {
                     block.attention.qkv = binding::linear_from_source(
                         *weights.store,
                         source,
                         attn_prefix + ".to_qkv",
                         storage_type,
-                        3 * config.heads * config.dim_head,
+                        3 * heads * config.dim_head,
                         config.dim,
                         false);
                 } else {
-                    block.attention.q = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_q", storage_type, config.heads * config.dim_head, config.dim, false);
-                    block.attention.k = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_k", storage_type, config.heads * config.dim_head, config.dim, false);
-                    block.attention.v = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_v", storage_type, config.heads * config.dim_head, config.dim, false);
+                    block.attention.q = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_q", storage_type, heads * config.dim_head, config.dim, false);
+                    block.attention.k = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_k", storage_type, heads * config.dim_head, config.dim, false);
+                    block.attention.v = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_v", storage_type, heads * config.dim_head, config.dim, false);
                 }
                 if (!pack_qkv_gates) {
                     block.attention.gates = binding::linear_from_source(
-                        *weights.store, source, attn_prefix + ".to_gates", storage_type, config.heads, config.dim, true);
+                        *weights.store, source, attn_prefix + ".to_gates", storage_type, heads, config.dim, true);
                 }
-                block.attention.out = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_out.0", storage_type, config.dim, config.heads * config.dim_head, false);
+                // Some checkpoints trained this projection with a bias // wangqi modified 2026-12-29
+                const bool out_bias = source.has_tensor(attn_prefix + ".to_out.0.bias");
+                block.attention.out = binding::linear_from_source(*weights.store, source, attn_prefix + ".to_out.0", storage_type, config.dim, heads * config.dim_head, out_bias);
 
                 block.feed_forward.norm = weights.store->load_f32_tensor(source, ff_prefix + ".0.gamma", {config.dim});
                 block.feed_forward.fc1 = binding::linear_from_source(
@@ -226,6 +271,11 @@ MelBandWeights load_mel_band_weights(
                     {config.dim});
             }
         }
+        // the detail map of a pooled or merged layer // wangqi modified 2026-12-29
+        if (shape.detail) {
+            axial.detail = binding::linear_from_source(
+                *weights.store, source, "detail." + std::to_string(layer), storage_type, config.dim, config.dim, true);
+        }
         weights.layers.push_back(std::move(axial));
     }
 
@@ -233,7 +283,7 @@ MelBandWeights load_mel_band_weights(
     for (int stem = 0; stem < config.num_stems; ++stem) {
         auto & mask_weights = weights.masks[static_cast<size_t>(stem)];
         const std::string mask_prefix = "mask_estimators." + std::to_string(stem) + ".to_freqs.";
-        const int hidden_dim = config.dim * config.mlp_expansion_factor;
+        const int hidden_dim = config.mask_hidden;  // wangqi modified 2026-12-29
         // BS-RoFormer's first mask projection has the same shape for every band.
         // Pack the original weight bytes so one batched matmul can replace the
         // independent per-band matmul launches without requantizing the model.
@@ -331,6 +381,14 @@ MelBandWeights load_mel_band_weights(
                 const int64_t out_dim = layer + 1 == config.mask_estimator_linear_layers
                     ? config.band_input_dims[band] * 2
                     : hidden_dim;
+                // a low-rank middle layer: down without tanh, then up without bias // wangqi modified 2026-12-29
+                if (layer == 1 && config.mask_rank > 0) {
+                    band_weights.middle_down = binding::linear_from_source(
+                        *weights.store, source, prefix + ".2.0", storage_type, config.mask_rank, hidden_dim, true);
+                    band_weights.layers.push_back(binding::linear_from_source(
+                        *weights.store, source, prefix + ".2.1", storage_type, hidden_dim, config.mask_rank, false));
+                    continue;
+                }
                 band_weights.layers.push_back(binding::linear_from_source(
                     *weights.store,
                     source,
@@ -341,6 +399,21 @@ MelBandWeights load_mel_band_weights(
                     true));
             }
             mask_weights.mask_bands.push_back(std::move(band_weights));
+        }
+    }
+
+    // The split head reads the same band features as the mask estimator // wangqi modified 2026-12-29
+    if (config.split_hidden > 0) {
+        weights.split.emplace();
+        for (size_t band = 0; band < config.band_input_dims.size(); ++band) {
+            const std::string prefix = "split_estimator." + std::to_string(band);
+            MaskBandWeights band_weights;
+            band_weights.layers.push_back(binding::linear_from_source(
+                *weights.store, source, prefix + ".0", storage_type, config.split_hidden, config.dim, true));
+            band_weights.layers.push_back(binding::linear_from_source(
+                *weights.store, source, prefix + ".2", storage_type,
+                config.band_input_dims[band] * 2, config.split_hidden, true));
+            weights.split->mask_bands.push_back(std::move(band_weights));
         }
     }
 
@@ -424,13 +497,88 @@ core::TensorValue reshape_heads(
         core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], heads, dim}));
 }
 
+// Layers on fewer frames and bands // wangqi modified 2026-12-29
+core::TensorShape grouped_shape(const core::TensorShape & shape, size_t axis, int64_t groups, int64_t size) {
+    int64_t before = 1;
+    int64_t after = 1;
+    for (size_t i = 0; i < shape.rank; ++i) {
+        if (i < axis) before *= shape.dims[i];
+        if (i > axis) after *= shape.dims[i];
+    }
+    return core::TensorShape::from_dims({before, groups, size, after});
+}
+
+// The mean of every p entries along the axis; the last entry fills up an incomplete group. p = 1 adds no node.
+core::TensorValue pool_axis(core::ModuleBuildContext & ctx, const core::TensorValue & input, int p, size_t axis) {
+    if (p == 1) return input;
+    const int64_t length = input.shape.dims[axis];
+    const int64_t groups = (length + p - 1) / p;
+    auto x = input;
+    if (const int64_t missing = groups * p - length; missing > 0) {
+        auto tail = modules::SliceModule({static_cast<int>(axis), length - 1, 1}).build(ctx, x);
+        auto tail_shape = tail.shape;
+        tail_shape.dims[axis] = missing;
+        tail = modules::RepeatModule({tail_shape}).build(ctx, ensure_contiguous(ctx, tail));
+        x = modules::ConcatModule({static_cast<int>(axis)}).build(ctx, x, tail);
+    }
+    x = core::reshape_tensor(ctx, ensure_contiguous(ctx, x), grouped_shape(x.shape, axis, groups, p));
+    auto sum = modules::SliceModule({2, 0, 1}).build(ctx, x);
+    for (int i = 1; i < p; ++i) {
+        sum = modules::AddModule{}.build(ctx, sum, modules::SliceModule({2, i, 1}).build(ctx, x));
+    }
+    const auto mean = core::wrap_tensor(
+        ggml_scale(ctx.ggml, sum.tensor, 1.0f / static_cast<float>(p)), sum.shape, GGML_TYPE_F32);
+    auto shape = input.shape;
+    shape.dims[axis] = groups;
+    return core::reshape_tensor(ctx, mean, shape);
+}
+
+// Every entry p times along the axis, cut to length. p = 1 adds no node.
+core::TensorValue unpool_axis(
+    core::ModuleBuildContext & ctx, const core::TensorValue & input, int p, size_t axis, int64_t length) {
+    if (p == 1) return input;
+    const int64_t groups = input.shape.dims[axis];
+    auto x = core::reshape_tensor(ctx, ensure_contiguous(ctx, input), grouped_shape(input.shape, axis, groups, 1));
+    x = modules::RepeatModule({grouped_shape(input.shape, axis, groups, p)}).build(ctx, x);
+    auto shape = input.shape;
+    shape.dims[axis] = groups * p;
+    x = core::reshape_tensor(ctx, x, shape);
+    if (groups * p == length) return x;
+    return ensure_contiguous(ctx, modules::SliceModule({static_cast<int>(axis), 0, length}).build(ctx, x));
+}
+
+// [1, frames, bands, dim]: the bands from `first` up in pairs.
+core::TensorValue merge_bands(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t first) {
+    const auto low = modules::SliceModule({2, 0, first}).build(ctx, input);
+    const auto high = modules::SliceModule({2, first, input.shape.dims[2] - first}).build(ctx, input);
+    return modules::ConcatModule({2}).build(ctx, low, pool_axis(ctx, high, 2, 2));
+}
+
+core::TensorValue unmerge_bands(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t first) {
+    const int64_t pairs = input.shape.dims[2] - first;
+    const auto low = modules::SliceModule({2, 0, first}).build(ctx, input);
+    const auto high = modules::SliceModule({2, first, pairs}).build(ctx, input);
+    return modules::ConcatModule({2}).build(ctx, low, unpool_axis(ctx, high, 2, 2, 2 * pairs));
+}
+
+// What one attention branch does differently from the plain model // wangqi modified 2026-12-29
+struct BranchShape {
+    int heads = 0;
+    int ff_hidden = 0;
+    float position_scale = 1.0f;
+    const core::TensorValue * mask = nullptr;  // [steps, steps] of 0 and -inf, added to the scores
+};
+
 core::TensorValue attention_from_heads(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & q_heads,
     const core::TensorValue & k_heads,
     const core::TensorValue & v_heads,
-    int64_t dim) {
-    if (ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Vulkan) {
+    int64_t dim,
+    const core::TensorValue * mask) {
+    // A layer with an attention window takes the explicit path on every backend // wangqi modified 2026-12-29
+    if (mask == nullptr &&
+        (ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Vulkan)) {
         return modules::ScaledDotProductAttentionModule({
             dim,
             modules::ScaledDotProductAttentionLowering::FlashPreserveViews,
@@ -448,7 +596,10 @@ core::TensorValue attention_from_heads(
         scores.shape,
         GGML_TYPE_F32);
     scores = ensure_contiguous(ctx, scores);
-    auto attn = modules::SoftmaxModule{}.build(ctx, scores);
+    // the attention window // wangqi modified 2026-12-29
+    auto attn = mask == nullptr
+        ? modules::SoftmaxModule{}.build(ctx, scores)
+        : core::wrap_tensor(ggml_soft_max_ext(ctx.ggml, scores.tensor, mask->tensor, 1.0f, 0.0f), scores.shape, GGML_TYPE_F32);
     auto context = matmul_f32(ctx, attn, v_heads);
     return modules::TransposeModule({{0, 2, 1, 3}, context.shape.rank}).build(ctx, context);
 }
@@ -458,12 +609,15 @@ core::TensorValue build_attention(
     const core::TensorValue & input,
     const core::TensorValue & positions,
     const AttentionWeights & weights,
-    const RoformerArchitectureConfig & config) {
-    const modules::LinearModule q_proj(binding::linear_config(config.dim, config.heads * config.dim_head, false));
-    const modules::LinearModule k_proj(binding::linear_config(config.dim, config.heads * config.dim_head, false));
-    const modules::LinearModule v_proj(binding::linear_config(config.dim, config.heads * config.dim_head, false));
-    const modules::LinearModule gate_proj(binding::linear_config(config.dim, config.heads, true));
-    const modules::LinearModule out_proj(binding::linear_config(config.heads * config.dim_head, config.dim, false));
+    const RoformerArchitectureConfig & config,
+    const BranchShape & branch) {
+    const auto * rotary_factors = weights.rotary_factors ? &*weights.rotary_factors : nullptr;
+    const int heads = branch.heads;  // wangqi modified 2026-12-29
+    const modules::LinearModule q_proj(binding::linear_config(config.dim, heads * config.dim_head, false));
+    const modules::LinearModule k_proj(binding::linear_config(config.dim, heads * config.dim_head, false));
+    const modules::LinearModule v_proj(binding::linear_config(config.dim, heads * config.dim_head, false));
+    const modules::LinearModule gate_proj(binding::linear_config(config.dim, heads, true));
+    const modules::LinearModule out_proj(binding::linear_config(heads * config.dim_head, config.dim, weights.out.bias.has_value()));
 
     auto x = build_reference_rms_norm(ctx, input, config.dim, weights.norm,
         ctx.backend_type == core::BackendType::Cuda && config.impl->cuda_strided_norm_and_residual);
@@ -475,13 +629,13 @@ core::TensorValue build_attention(
     const bool packed_qk_rope = ctx.backend_type == core::BackendType::Cuda &&
         config.impl->cuda_packed_qk_rope && config.fused_qkv;
     if (config.fused_qkv) {
-        const int64_t inner = config.heads * config.dim_head;
+        const int64_t inner = heads * config.dim_head;
         const modules::LinearModule qkv_proj(
-            binding::linear_config(config.dim, 3 * inner + (weights.qkv_gates ? config.heads : 0), false));
+            binding::linear_config(config.dim, 3 * inner + (weights.qkv_gates ? heads : 0), false));
         const auto & projection = weights.qkv_gates ? *weights.qkv_gates : weights.qkv;
         auto qkv = qkv_proj.build(ctx, x, binding::linear_data(ctx, projection.weight, projection.bias));
         if (weights.qkv_gates) {
-            gates = modules::SliceModule({2, 3 * inner, config.heads}).build(ctx, qkv);
+            gates = modules::SliceModule({2, 3 * inner, heads}).build(ctx, qkv);
             gates = core::wrap_tensor(ggml_add(ctx.ggml, gates.tensor, weights.gates.bias->tensor), gates.shape, GGML_TYPE_F32);
         }
         v = modules::SliceModule({2, 2 * inner, inner}).build(ctx, qkv);
@@ -500,33 +654,33 @@ core::TensorValue build_attention(
         gates = gate_proj.build(ctx, x, binding::linear_data(ctx, weights.gates.weight, weights.gates.bias));
     }
 
-    v = reshape_heads(ctx, v, config.heads, config.dim_head);
+    v = reshape_heads(ctx, v, heads, config.dim_head);
     if (packed_qk_rope) {
         // Q and K have identical positions and RoPE parameters. Treat them
         // as twice as many heads, then split the result into strided views.
-        qk = reshape_heads(ctx, qk, 2 * config.heads, config.dim_head);
-        qk = modules::RoPEModule({config.dim_head, GGML_ROPE_TYPE_NORMAL, config.rope_theta})
-            .build(ctx, qk, positions);
-        q = modules::SliceModule({2, 0, config.heads}).build(ctx, qk);
-        k = modules::SliceModule({2, config.heads, config.heads}).build(ctx, qk);
+        qk = reshape_heads(ctx, qk, 2 * heads, config.dim_head);
+        qk = modules::RoPEModule({config.dim_head, GGML_ROPE_TYPE_NORMAL, config.rope_theta, branch.position_scale})
+            .build(ctx, qk, positions, rotary_factors);
+        q = modules::SliceModule({2, 0, heads}).build(ctx, qk);
+        k = modules::SliceModule({2, heads, heads}).build(ctx, qk);
     } else {
-        q = reshape_heads(ctx, q, config.heads, config.dim_head);
-        k = reshape_heads(ctx, k, config.heads, config.dim_head);
-        q = modules::RoPEModule({config.dim_head, GGML_ROPE_TYPE_NORMAL, config.rope_theta}).build(ctx, q, positions);
-        k = modules::RoPEModule({config.dim_head, GGML_ROPE_TYPE_NORMAL, config.rope_theta}).build(ctx, k, positions);
+        q = reshape_heads(ctx, q, heads, config.dim_head);
+        k = reshape_heads(ctx, k, heads, config.dim_head);
+        q = modules::RoPEModule({config.dim_head, GGML_ROPE_TYPE_NORMAL, config.rope_theta, branch.position_scale}).build(ctx, q, positions, rotary_factors);
+        k = modules::RoPEModule({config.dim_head, GGML_ROPE_TYPE_NORMAL, config.rope_theta, branch.position_scale}).build(ctx, k, positions, rotary_factors);
     }
 
     auto q_heads = modules::TransposeModule({{0, 2, 1, 3}, q.shape.rank}).build(ctx, q);
     auto k_heads = modules::TransposeModule({{0, 2, 1, 3}, k.shape.rank}).build(ctx, k);
     auto v_heads = modules::TransposeModule({{0, 2, 1, 3}, v.shape.rank}).build(ctx, v);
-    auto attn = attention_from_heads(ctx, q_heads, k_heads, v_heads, config.dim_head);
+    auto attn = attention_from_heads(ctx, q_heads, k_heads, v_heads, config.dim_head, branch.mask);
     attn = ensure_contiguous(ctx, attn);
 
     auto gates_sigmoid = modules::SigmoidModule{}.build(ctx, gates);
     gates_sigmoid = core::reshape_tensor(
         ctx,
         ensure_contiguous(ctx, gates_sigmoid),
-        core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], config.heads, 1}));
+        core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], heads, 1}));
     attn = core::wrap_tensor(
         ggml_mul(ctx.ggml, attn.tensor, gates_sigmoid.tensor),
         attn.shape,
@@ -534,7 +688,7 @@ core::TensorValue build_attention(
     attn = core::reshape_tensor(
         ctx,
         ensure_contiguous(ctx, attn),
-        core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], config.heads * config.dim_head}));
+        core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], heads * config.dim_head}));
     return out_proj.build(ctx, attn, binding::linear_data(ctx, weights.out.weight, weights.out.bias));
 }
 
@@ -542,8 +696,8 @@ core::TensorValue build_feed_forward(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const FeedForwardWeights & weights,
-    const RoformerArchitectureConfig & config) {
-    const int64_t hidden_dim = config.dim * config.mlp_expansion_factor;
+    const RoformerArchitectureConfig & config,
+    int64_t hidden_dim) {  // wangqi modified 2026-12-29
     const modules::LinearModule fc1(binding::linear_config(config.dim, hidden_dim, true));
     const modules::LinearModule fc2(binding::linear_config(hidden_dim, config.dim, true));
 
@@ -559,10 +713,11 @@ core::TensorValue build_transformer_branch(
     const core::TensorValue & input,
     const core::TensorValue & positions,
     const TransformerBranchWeights & weights,
-    const RoformerArchitectureConfig & config) {
+    const RoformerArchitectureConfig & config,
+    const BranchShape & branch) {  // wangqi modified 2026-12-29
     auto x = input;
     for (const auto & layer : weights.layers) {
-        auto attention = build_attention(ctx, x, positions, layer.attention, config);
+        auto attention = build_attention(ctx, x, positions, layer.attention, config, branch);
         if (ctx.backend_type == core::BackendType::Cuda && config.impl->cuda_strided_norm_and_residual &&
             !ggml_is_contiguous(x.tensor)) {
             // The CUDA add kernel reads the permuted residual directly. The
@@ -571,7 +726,7 @@ core::TensorValue build_transformer_branch(
         } else {
             x = modules::AddModule{}.build(ctx, x, attention);
         }
-        x = modules::AddModule{}.build(ctx, x, build_feed_forward(ctx, x, layer.feed_forward, config));
+        x = modules::AddModule{}.build(ctx, x, build_feed_forward(ctx, x, layer.feed_forward, config, branch.ff_hidden));
     }
     if (config.transformer_output_norm) {
         return build_reference_rms_norm(ctx, x, config.dim, weights.norm);
@@ -651,7 +806,7 @@ core::TensorValue build_mask_output(
             ctx, ensure_contiguous(ctx, band_major),
             core::TensorShape::from_dims({config.num_bands, input.shape.dims[1], config.dim}));
         const auto hidden_shape = core::TensorShape::from_dims({
-            config.num_bands, input.shape.dims[1], config.dim * config.mlp_expansion_factor});
+            config.num_bands, input.shape.dims[1], config.mask_hidden});
         auto * projected = ggml_mul_mat(
             ctx.ggml, weights.mask_first_batched->weight.tensor, band_major.tensor);
         auto * biased = ggml_add(ctx.ggml, projected, weights.mask_first_batched->bias->tensor);
@@ -687,21 +842,20 @@ core::TensorValue build_mask_output(
                 core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], config.dim}));
             const auto & band_weights = weights.mask_bands[band];
             auto hidden = band_input;
-            int64_t in_dim = config.dim;
+            // The widths are those of the weights: the mask estimators and the split head // wangqi modified 2026-12-29
+            const auto linear = [&](const LinearWeights & layer) {
+                const auto & shape = layer.weight.shape;
+                hidden = modules::LinearModule(
+                             binding::linear_config(shape.dims[1], shape.dims[0], layer.bias.has_value()))
+                             .build(ctx, hidden, binding::linear_data(ctx, layer.weight, layer.bias));
+            };
             for (size_t layer = 0; layer < band_weights.layers.size(); ++layer) {
                 const bool last = layer + 1 == band_weights.layers.size();
-                const int64_t out_dim = last
-                    ? config.band_input_dims[band] * 2
-                    : config.dim * config.mlp_expansion_factor;
-                hidden = modules::LinearModule(
-                             binding::linear_config(in_dim, out_dim, true))
-                             .build(ctx, hidden, binding::linear_data(
-                                 ctx, band_weights.layers[layer].weight,
-                                 band_weights.layers[layer].bias));
+                if (layer == 1 && band_weights.middle_down) linear(*band_weights.middle_down);
+                linear(band_weights.layers[layer]);
                 if (!last) {
                     hidden = modules::TanhModule{}.build(ctx, hidden);
                 }
-                in_dim = out_dim;
             }
             hidden = modules::GLUModule{}.build(ctx, hidden);
             outputs.push_back(hidden);
@@ -740,6 +894,27 @@ std::vector<int32_t> make_positions(int64_t steps) {
         positions[static_cast<size_t>(i)] = static_cast<int32_t>(i);
     }
     return positions;
+}
+
+// Merged bands stand halfway between their two bands. ggml positions are integers, so these are doubled and the
+// layer's position_scale is 0.5 // wangqi modified 2026-12-29
+std::vector<int32_t> make_merged_band_positions(int64_t first, int64_t bands) {
+    std::vector<int32_t> positions;
+    for (int64_t band = 0; band < first; ++band) positions.push_back(static_cast<int32_t>(2 * band));
+    for (int64_t band = first; band < bands; band += 2) positions.push_back(static_cast<int32_t>(2 * band + 1));
+    return positions;
+}
+
+// 0 where |i - j| <= reach, else -inf // wangqi modified 2026-12-29
+std::vector<float> make_window_mask(int64_t steps, int64_t reach) {
+    std::vector<float> mask(static_cast<size_t>(steps * steps), -std::numeric_limits<float>::infinity());
+    for (int64_t i = 0; i < steps; ++i) {
+        const int64_t end = std::min(steps - 1, i + reach);
+        for (int64_t j = std::max<int64_t>(0, i - reach); j <= end; ++j) {
+            mask[static_cast<size_t>(i * steps + j)] = 0.0f;
+        }
+    }
+    return mask;
 }
 
 struct GgmlContextDeleter {
@@ -863,52 +1038,56 @@ public:
         auto build_ctx = make_build_context(execution_context, config.family().c_str());
         constants_->begin_graph();
         input_shape_ = core::TensorShape::from_dims({1, config.chunk_frames, config.total_band_input_dim});
-        output_shape_ = core::TensorShape::from_dims({config.num_stems, config.chunk_frames, config.total_band_input_dim});
+        // a split head adds one mask // wangqi modified 2026-12-29
+        output_shape_ = core::TensorShape::from_dims({config.num_stems + (config.split_hidden > 0 ? 1 : 0), config.chunk_frames, config.total_band_input_dim});
 
         auto input = core::make_tensor(build_ctx, GGML_TYPE_F32, input_shape_);
         input_ = input.tensor;
 
-        const auto time_positions_host = make_positions(config.chunk_frames);
-        const auto time_positions = constants_->make_tensor(
-            core::TensorShape::from_dims({config.chunk_frames}),
-            GGML_TYPE_I32,
-            time_positions_host.data(),
-            time_positions_host.size() * sizeof(int32_t));
-
-        const auto freq_positions_host = make_positions(config.num_bands);
-        const auto freq_positions = constants_->make_tensor(
-            core::TensorShape::from_dims({config.num_bands}),
-            GGML_TYPE_I32,
-            freq_positions_host.data(),
-            freq_positions_host.size() * sizeof(int32_t));
-
+        // layers on fewer frames and bands // wangqi modified 2026-12-29
         core::TensorValue x = build_band_split(build_ctx, input, weights_, config);
-        for (const auto & layer : weights_.layers) {
-            x = modules::TransposeModule({{0, 2, 1, 3}, x.shape.rank}).build(build_ctx, x);
-            x = axial_branch_input(build_ctx, x, config);
-            x = build_transformer_branch(build_ctx, x, time_positions, layer.time_branch, config);
-            x = core::reshape_tensor(
-                build_ctx,
-                ensure_contiguous(build_ctx, x),
-                core::TensorShape::from_dims({1, config.num_bands, config.chunk_frames, config.dim}));
-            x = modules::TransposeModule({{0, 2, 1, 3}, x.shape.rank}).build(build_ctx, x);
-            x = axial_branch_input(build_ctx, x, config);
-            x = build_transformer_branch(build_ctx, x, freq_positions, layer.freq_branch, config);
-            x = core::reshape_tensor(
-                build_ctx,
-                ensure_contiguous(build_ctx, x),
-                core::TensorShape::from_dims({1, config.chunk_frames, config.num_bands, config.dim}));
-            x = ensure_contiguous(build_ctx, x);
+        for (size_t i = 0; i < weights_.layers.size(); ++i) {
+            const auto & shape = config.layers[i];
+            if (shape.pool == 1 && shape.merged_bands_from < 0) {
+                x = build_layer(build_ctx, x, weights_.layers[i], shape, config);
+                continue;
+            }
+            const int64_t first = shape.merged_bands_from;
+            const auto restore = [&](core::TensorValue value) {
+                if (first > 0) value = unmerge_bands(build_ctx, value, first);
+                return unpool_axis(build_ctx, value, shape.pool, 1, config.chunk_frames);
+            };
+            auto coarse = pool_axis(build_ctx, x, shape.pool, 1);
+            if (first > 0) coarse = merge_bands(build_ctx, coarse, first);
+            coarse = ensure_contiguous(build_ctx, coarse);
+            const auto out = build_layer(build_ctx, coarse, weights_.layers[i], shape, config);
+            auto y = modules::AddModule{}.build(build_ctx, x, restore(subtract(build_ctx, out, coarse)));
+            if (weights_.layers[i].detail) {
+                const auto & map = *weights_.layers[i].detail;
+                y = modules::AddModule{}.build(build_ctx, y,
+                    modules::LinearModule(binding::linear_config(config.dim, config.dim, true)).build(
+                        build_ctx, subtract(build_ctx, x, restore(coarse)),
+                        binding::linear_data(build_ctx, map.weight, map.bias)));
+            }
+            x = ensure_contiguous(build_ctx, y);
         }
 
         if (config.has_final_norm) {
             x = build_reference_rms_norm(
                 build_ctx, x, config.dim, weights_.final_norm);
         }
-        auto output = build_mask_output(build_ctx, x, weights_.masks.front(), config);
+        // The mask heads can run on pooled frames too // wangqi modified 2026-12-29
+        x = ensure_contiguous(build_ctx, pool_axis(build_ctx, x, config.mask_pool, 1));
+        const auto mask_output = [&](const MaskWeights & mask) {
+            return unpool_axis(
+                build_ctx, build_mask_output(build_ctx, x, mask, config), config.mask_pool, 1, config.chunk_frames);
+        };
+        auto output = mask_output(weights_.masks.front());
         for (size_t stem = 1; stem < weights_.masks.size(); ++stem) {
-            auto mask = build_mask_output(build_ctx, x, weights_.masks[stem], config);
-            output = modules::ConcatModule({0}).build(build_ctx, output, mask);
+            output = modules::ConcatModule({0}).build(build_ctx, output, mask_output(weights_.masks[stem]));
+        }
+        if (weights_.split) {
+            output = modules::ConcatModule({0}).build(build_ctx, output, mask_output(*weights_.split));
         }
         output = ensure_contiguous(build_ctx, output);
         output_ = output.tensor;
@@ -925,8 +1104,86 @@ public:
     }
 
 private:
+    // the layer body, taken out of the loop because pooled layers call it on their own size // wangqi modified 2026-12-29
+    static core::TensorValue subtract(
+        core::ModuleBuildContext & ctx, const core::TensorValue & lhs, const core::TensorValue & rhs) {
+        return core::wrap_tensor(ggml_sub(ctx.ggml, lhs.tensor, rhs.tensor), lhs.shape, GGML_TYPE_F32);
+    }
+
+    // The time branch, then the band branch, on [1, frames, bands, dim] of any frame and band count.
+    core::TensorValue build_layer(
+        core::ModuleBuildContext & ctx,
+        core::TensorValue x,
+        const AxialTransformerWeights & layer,
+        const RoformerLayerConfig & shape,
+        const RoformerArchitectureConfig & config) {
+        const int64_t frames = x.shape.dims[1];
+        const int64_t bands = x.shape.dims[2];
+        const bool merged = shape.merged_bands_from > 0;
+        BranchShape time;
+        time.heads = shape.time_heads;
+        time.ff_hidden = shape.ff_hidden;
+        if (shape.time_window > 0) time.mask = &window_mask(frames, std::max(1, shape.time_window / shape.pool));
+        BranchShape band;
+        band.heads = config.heads;
+        band.ff_hidden = shape.ff_hidden;
+        if (merged) band.position_scale = 0.5f;
+
+        x = modules::TransposeModule({{0, 2, 1, 3}, x.shape.rank}).build(ctx, x);
+        x = axial_branch_input(ctx, x, config);
+        x = build_transformer_branch(ctx, x, time_positions(frames, shape.pool), layer.time_branch, config, time);
+        x = core::reshape_tensor(
+            ctx, ensure_contiguous(ctx, x), core::TensorShape::from_dims({1, bands, frames, config.dim}));
+        x = modules::TransposeModule({{0, 2, 1, 3}, x.shape.rank}).build(ctx, x);
+        if (layer.band_map) {
+            x = ensure_contiguous(ctx, x);
+            const auto change = modules::LinearModule(binding::linear_config(config.dim, config.dim, true))
+                .build(ctx, x, binding::linear_data(ctx, layer.band_map->weight, layer.band_map->bias));
+            return ensure_contiguous(ctx, modules::AddModule{}.build(ctx, x, change));
+        }
+        x = axial_branch_input(ctx, x, config);
+        x = build_transformer_branch(
+            ctx, x, band_positions(config.num_bands, shape.merged_bands_from), layer.freq_branch, config, band);
+        x = core::reshape_tensor(
+            ctx, ensure_contiguous(ctx, x), core::TensorShape::from_dims({1, frames, bands, config.dim}));
+        return ensure_contiguous(ctx, x);
+    }
+
+    const core::TensorValue & add_positions(
+        std::map<int64_t, core::TensorValue> & cache, int64_t key, const std::vector<int32_t> & values) {
+        return cache.emplace(key, constants_->make_tensor(
+            core::TensorShape::from_dims({static_cast<int64_t>(values.size())}),
+            GGML_TYPE_I32, values.data(), values.size() * sizeof(int32_t))).first->second;
+    }
+
+    // A pooled frame stands where its first frame stands. The frame count follows from the pool.
+    const core::TensorValue & time_positions(int64_t frames, int pool) {
+        if (const auto it = time_positions_.find(pool); it != time_positions_.end()) return it->second;
+        auto positions = make_positions(frames);
+        for (auto & position : positions) position *= pool;
+        return add_positions(time_positions_, pool, positions);
+    }
+
+    const core::TensorValue & band_positions(int64_t bands, int merged_from) {
+        if (const auto it = band_positions_.find(merged_from); it != band_positions_.end()) return it->second;
+        return add_positions(band_positions_, merged_from,
+            merged_from > 0 ? make_merged_band_positions(merged_from, bands) : make_positions(bands));
+    }
+
+    const core::TensorValue & window_mask(int64_t frames, int reach) {
+        const auto key = std::make_pair(frames, reach);
+        if (const auto it = window_masks_.find(key); it != window_masks_.end()) return it->second;
+        const auto values = make_window_mask(frames, reach);
+        return window_masks_.emplace(key, constants_->make_tensor(
+            core::TensorShape::from_dims({frames, frames}),
+            GGML_TYPE_F32, values.data(), values.size() * sizeof(float))).first->second;
+    }
+
     MelBandWeights weights_;
     std::unique_ptr<core::ConstantTensorCache> constants_;
+    std::map<int64_t, core::TensorValue> time_positions_;
+    std::map<int64_t, core::TensorValue> band_positions_;
+    std::map<std::pair<int64_t, int>, core::TensorValue> window_masks_;
 };
 
 std::vector<float> build_band_features(
@@ -960,9 +1217,10 @@ std::vector<float> build_band_features(
     return features;
 }
 
-std::vector<float> apply_masks_to_stft(
+// One mask per bin and channel: the mean over the bands that share the bin. Split from apply_mask_to_stft, because a
+// split head combines two of them first // wangqi modified 2026-12-29
+std::vector<float> average_mask(
     const float * raw_masks,
-    const engine::audio::AudioTensor & stft,
     const RoformerArchitectureConfig & config) {
     const int64_t channels = config.channels;
     const int64_t freq_bins = config.stft_freq_bins;
@@ -995,6 +1253,17 @@ std::vector<float> apply_masks_to_stft(
         }
     }
 
+    return averaged_masks;
+}
+
+// apply half of the old apply_masks_to_stft // wangqi modified 2026-12-29
+std::vector<float> apply_mask_to_stft(
+    const std::vector<float> & averaged_masks,
+    const engine::audio::AudioTensor & stft,
+    const RoformerArchitectureConfig & config) {
+    const int64_t channels = config.channels;
+    const int64_t freq_bins = config.stft_freq_bins;
+    const int64_t frames = config.chunk_frames;
     std::vector<float> modulated = stft.values;
 #ifdef _OPENMP
     #pragma omp parallel for collapse(2) if(channels * freq_bins >= 512)
@@ -1273,11 +1542,26 @@ void finish_runtime_chunk(
     const auto & stft = prepared.stft;
     const auto mask_start = Clock::now();
     const auto mask_samples = static_cast<size_t>(config.chunk_frames) * config.total_band_input_dim;
-    auto masked = apply_masks_to_stft(raw_masks.data(), stft, config);
+    auto mask = average_mask(raw_masks.data(), config);
+    // vocals = input * V and backing = vocals * B, so the lead, vocals - backing, is input * V * (1 - B)
+    // wangqi modified 2026-12-29
+    if (config.split_hidden > 0) {
+        const auto backing = average_mask(raw_masks.data() + mask_samples, config);
+        for (size_t i = 0; i < mask.size(); i += 2) {
+            const float a = mask[i];
+            const float b = mask[i + 1];
+            const float c = 1.0f - backing[i];
+            const float d = -backing[i + 1];
+            mask[i] = a * c - b * d;
+            mask[i + 1] = a * d + b * c;
+        }
+    }
+    auto masked = apply_mask_to_stft(mask, stft, config);
     const auto spectrum_samples = masked.size();
     masked.resize(static_cast<size_t>(config.num_stems) * spectrum_samples);
     for (int stem = 1; stem < config.num_stems; ++stem) {
-        auto stem_spectrum = apply_masks_to_stft(raw_masks.data() + static_cast<size_t>(stem) * mask_samples, stft, config);
+        auto stem_spectrum = apply_mask_to_stft(
+            average_mask(raw_masks.data() + static_cast<size_t>(stem) * mask_samples, config), stft, config);
         std::copy(stem_spectrum.begin(), stem_spectrum.end(),
             masked.begin() + static_cast<size_t>(stem) * spectrum_samples);
     }

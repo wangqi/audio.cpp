@@ -402,6 +402,36 @@ Schema-v1 option compatibility:
 
 For backend weight-type controls, use `audiocpp_cli --inspect --model <model-dir> --family <family>`.
 
+<!-- changed layer shapes, a split head and the package's own windows // wangqi modified 2026-12-29 -->
+### Changed shapes and a split head
+
+`config.json` of a Mel-Band checkpoint may carry these fields. Without them the model is the plain one, with the same
+graph as before they existed. Lists have one value per layer. A value that does not fit stops the load with the
+field's name. `bs_roformer` refuses the shape fields.
+
+| Field | Plain value | Meaning |
+|---|---|---|
+| `pool` | 1 | The layer runs on means of this many frames; its change is added back at full rate |
+| `merged_bands_from` | -1 | Bands from here up run in pairs |
+| `time_window` | 0 | Reach of the time attention in full-rate frames; 0 = all frames |
+| `time_heads` | `heads` | Heads of the time attention |
+| `ff_hidden` | `dim * mlp_expansion_factor` | Feed-forward width of both branches |
+| `band_map` | 0 | 1: the band branch is `x + linear(x)`, tensors `layers.<i>.1.linear.{weight,bias}` |
+| `detail` | 0 | 1: adds a linear map of what pooling and merging leave out, tensors `detail.<i>.{weight,bias}` |
+| `mask_hidden` | `dim * mlp_expansion_factor` | Width of the mask estimators |
+| `mask_rank` | 0 | Rank of their middle layer, tensors `...0.2.0.{weight,bias}` and `...0.2.1.weight`; 0 = full |
+| `mask_pool` | 1 | The mask heads run on means of this many frames |
+| `split_hidden` | 0 | Width of a split head, tensors `split_estimator.<band>.{0,2}.{weight,bias}`; 0 = none |
+| `hop_size` | 0 | Samples between two windows; 0 = `chunk_size / num_overlap`. A session's `num_overlap` wins |
+| `fade_size` | 0 | Samples of the crossfade; 0 = `chunk_size / 10` |
+
+Two tensors are used when the file has them: `...to_out.0.bias`, and `...rotary_embed.freqs` (`dim_head / 2` trained
+rotary frequencies in place of the standard table).
+
+With a split head the model predicts two masks: V for all voices, and B for the backing voices among them. The output
+`vocals` is then the **lead**, `input * V * (1 - B)`, and `instrumental` is the input minus the lead, so the backing
+voices are in it. The two parts always add up to the input.
+
 ## MioCodec
 
 MioCodec is a speech codec and voice-conversion path. In the CLI it is exposed as conversion tasks, not as a low-level token encode/decode tool.

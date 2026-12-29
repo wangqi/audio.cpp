@@ -17,6 +17,18 @@ inline constexpr std::string_view kBsRoformerFamily = "bs_roformer";
 
 struct RoformerImplementation;
 
+// The shape of one layer. The defaults are the plain model, whose graph has no extra node
+// wangqi modified 2026-12-29
+struct RoformerLayerConfig {
+    int pool = 1;                // the layer runs on means of this many frames
+    int merged_bands_from = -1;  // bands from here up run in pairs; -1 = none
+    int time_window = 0;         // attention reach in full-rate frames; 0 = all frames
+    int time_heads = 0;
+    int ff_hidden = 0;           // both branches
+    bool band_map = false;       // the band branch is x + linear(x)
+    bool detail = false;         // a linear map of what pooling and merging leave out
+};
+
 struct RoformerArchitectureConfig {
     const RoformerImplementation * impl = nullptr;
     const std::string & family() const;
@@ -51,6 +63,15 @@ struct RoformerArchitectureConfig {
     int chunk_frames = 0;
     int total_band_input_dim = 0;
     float rope_theta = 10000.0f;
+    // One entry per layer for every checkpoint, then the mask heads and the windows of the package
+    // wangqi modified 2026-12-29
+    std::vector<RoformerLayerConfig> layers;
+    int mask_hidden = 0;
+    int mask_rank = 0;            // 0 = full middle layer
+    int mask_pool = 1;
+    int split_hidden = 0;         // 0 = no split head
+    int inference_hop_size = 0;   // 0 = chunk_size / num_overlap
+    int inference_fade_size = 0;  // 0 = chunk_size / 10
     std::vector<int64_t> band_input_dims;
     std::vector<int64_t> merged_freq_indices;
     std::vector<int64_t> merged_band_counts;

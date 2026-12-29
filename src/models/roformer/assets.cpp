@@ -148,6 +148,88 @@ void fill_bs_band_layout(
         static_cast<size_t>(config.stft_freq_bins * config.channels), 1);
 }
 
+// The optional shape fields. Every one of them left out gives the plain model // wangqi modified 2026-12-29
+void parse_shape_fields(
+    RoformerArchitectureConfig & config,
+    const json::Value & parsed,
+    std::string_view family) {
+    const auto refuse = [&](const std::string & field, const std::string & why) {
+        throw std::runtime_error(std::string(family) + " config " + field + " " + why);
+    };
+    if (family != kMelBandRoformerFamily) {
+        for (const char * field : {"pool", "merged_bands_from", "time_window", "time_heads", "ff_hidden", "band_map",
+                 "detail", "mask_hidden", "mask_rank", "mask_pool", "split_hidden"}) {
+            if (parsed.find(field) != nullptr) {
+                refuse(field, "is supported only by " + std::string(kMelBandRoformerFamily));
+            }
+        }
+    }
+    const int plain_hidden = config.dim * config.mlp_expansion_factor;
+    const auto per_layer = [&](const char * field, int64_t default_value, int64_t minimum, int64_t maximum) {
+        if (parsed.find(field) == nullptr) {
+            return std::vector<int64_t>(static_cast<size_t>(config.depth), default_value);
+        }
+        auto values = json::require_i64_array(parsed, field);
+        if (values.size() != static_cast<size_t>(config.depth)) {
+            refuse(field, "must have one value per layer");
+        }
+        for (const int64_t value : values) {
+            if (value < minimum || value > maximum) {
+                refuse(field, "has the unsupported value " + std::to_string(value));
+            }
+        }
+        return values;
+    };
+    constexpr int64_t kMax = 1 << 24;
+    const auto pool = per_layer("pool", 1, 1, kMax);
+    const auto merged = per_layer("merged_bands_from", -1, -1, config.num_bands - 1);
+    const auto window = per_layer("time_window", 0, 0, kMax);
+    const auto heads = per_layer("time_heads", config.heads, 1, kMax);
+    const auto ff_hidden = per_layer("ff_hidden", plain_hidden, 1, kMax);
+    const auto band_map = per_layer("band_map", 0, 0, 1);
+    const auto detail = per_layer("detail", 0, 0, 1);
+    config.layers.resize(static_cast<size_t>(config.depth));
+    for (size_t i = 0; i < config.layers.size(); ++i) {
+        if (merged[i] == 0 || (merged[i] > 0 && (config.num_bands - merged[i]) % 2 != 0)) {
+            refuse("merged_bands_from", "must leave an even number of bands to merge and at least one before them");
+        }
+        if (detail[i] != 0 && pool[i] == 1 && merged[i] < 0) {
+            refuse("detail", "needs a layer with pool or merged_bands_from");
+        }
+        auto & layer = config.layers[i];
+        layer.pool = static_cast<int>(pool[i]);
+        layer.merged_bands_from = static_cast<int>(merged[i]);
+        layer.time_window = static_cast<int>(window[i]);
+        layer.time_heads = static_cast<int>(heads[i]);
+        layer.ff_hidden = static_cast<int>(ff_hidden[i]);
+        layer.band_map = band_map[i] != 0;
+        layer.detail = detail[i] != 0;
+    }
+
+    config.mask_hidden = json::optional_i32(parsed, "mask_hidden", plain_hidden);
+    config.mask_rank = json::optional_i32(parsed, "mask_rank", 0);
+    config.mask_pool = json::optional_i32(parsed, "mask_pool", 1);
+    config.split_hidden = json::optional_i32(parsed, "split_hidden", 0);
+    if (config.mask_hidden < 1) refuse("mask_hidden", "must be positive");
+    if (config.mask_pool < 1) refuse("mask_pool", "must be positive");
+    if (config.mask_rank < 0) refuse("mask_rank", "must not be negative");
+    if (config.mask_rank > 0 && config.mask_estimator_depth != 2) {
+        refuse("mask_rank", "needs mask_estimator_depth 2");
+    }
+    if (config.split_hidden < 0) refuse("split_hidden", "must not be negative");
+    if (config.split_hidden > 0 && config.num_stems != 1) refuse("split_hidden", "needs num_stems 1");
+
+    config.inference_hop_size = json::optional_i32(parsed, "hop_size", 0);
+    config.inference_fade_size = json::optional_i32(parsed, "fade_size", 0);
+    if (config.inference_hop_size < 0 || config.inference_hop_size > config.chunk_size) {
+        refuse("hop_size", "must be between 0 and chunk_size");
+    }
+    if (config.inference_fade_size < 0 ||
+        2 * static_cast<int64_t>(config.inference_fade_size) > config.chunk_size) {
+        refuse("fade_size", "must be between 0 and half of chunk_size");
+    }
+}
+
 RoformerArchitectureConfig parse_config(
     const json::Value & parsed,
     const RoformerImplementation & impl) {
@@ -221,6 +303,7 @@ RoformerArchitectureConfig parse_config(
     config.has_final_norm = impl.required_final_norm ||
         json::optional_bool(parsed, "has_final_norm", false);
     impl.fill_band_layout(config, parsed);
+    parse_shape_fields(config, parsed, family);  // needs num_bands // wangqi modified 2026-12-29
     return config;
 }
 

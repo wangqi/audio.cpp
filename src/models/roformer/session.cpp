@@ -149,8 +149,14 @@ RoformerSession::RoformerSession(
     if (overlap > chunk_size_) {
         throw std::runtime_error(config.family() + ".num_overlap must not exceed chunk_size");
     }
-    step_ = chunk_size_ / overlap;
-    fade_size_ = chunk_size_ / 10;
+    // The package can name its own window step and fade; the caller's num_overlap wins over the step
+    // wangqi modified 2026-12-29
+    const bool caller_overlap = runtime::find_option(
+        RuntimeSessionBase::options().options, {config.family() + ".num_overlap"}).has_value();
+    step_ = config.inference_hop_size > 0 && !caller_overlap
+        ? config.inference_hop_size
+        : chunk_size_ / overlap;
+    fade_size_ = config.inference_fade_size > 0 ? config.inference_fade_size : chunk_size_ / 10;
     border_ = chunk_size_ - step_;
     if (step_ <= 0) {
         throw std::runtime_error("RoFormer chunk step must be positive");
