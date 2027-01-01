@@ -5,13 +5,17 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 // sliced compute for cancel and progress // wangqi modified 2026-12-18
 #include <functional>
 #include <iosfwd>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine::core {
@@ -117,10 +121,78 @@ bool cpu_backend_has_feature(ggml_backend_t backend, const char * feature);
 // weight_buft_supported probe.
 bool buffer_type_supports_matmul_weight(
     ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type, int64_t ne0, int64_t ne1);
+
+// Probe MUL_MAT_ID with a [ne0, ne1, experts] bank in GGML order and
+// one F32 input vector per token, broadcast across the selected experts.
+bool buffer_type_supports_matmul_id_weight(
+    ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type,
+    int64_t ne0, int64_t ne1, int64_t experts, int64_t selected, int64_t tokens);
+
+enum class EmbeddingUsage { Lookup, TiedOutput };
+
+struct EmbeddingProbeConfig {
+    int64_t width = 0;  // Zero selects one block of the weight type.
+    int64_t vocab_size = 1;
+    int64_t tokens = 1;
+    EmbeddingUsage usage = EmbeddingUsage::Lookup;
+};
+
+// Metadata-only GET_ROWS check. TiedOutput also checks an F32-input projection
+// with the same weight. Supply the actual shape to check backend size limits.
+bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config = {});
+
+// Metadata-only check for GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR on Metal with a
+// Q8_0 [in_features, out_features] weight and two F32 activation rows.
+bool supports_metal_q8_0_pair(ggml_backend_t backend, int64_t in_features, int64_t out_features);
+
 BackendType backend_type(ggml_backend_t backend);
 // Whether `buffer` lives on a device owned by the HIP (ROCm) registry.
 bool is_hip_buffer(ggml_backend_buffer_t buffer);
 bool is_host_backend(ggml_backend_t backend);
+
+struct BackendCancellationState;
+
+struct RunCancellationState {
+    std::atomic<uint64_t> run_id{0};
+    std::atomic<bool> run_active{false};
+    std::atomic<bool> cancellation_requested{false};
+    std::atomic<bool> run_stopped{false};
+    std::mutex backend_states_mutex;
+    std::unordered_map<ggml_backend_t, std::shared_ptr<BackendCancellationState>> backend_states;
+};
+
+struct BackendCancellationState {
+    std::mutex observing_runs_mutex;
+    std::unordered_map<uint64_t, std::weak_ptr<RunCancellationState>> observing_run_states;
+
+    bool observes_run_id(uint64_t run_id);
+    bool abort_if_all_observers_cancelled();
+};
+
+struct RunCancellationScope {
+    std::shared_ptr<RunCancellationState> run_state;
+    std::shared_ptr<RunCancellationState> previous_run_state;
+
+    RunCancellationScope() = default;
+    ~RunCancellationScope();
+    RunCancellationScope(RunCancellationScope && other) noexcept;
+    RunCancellationScope(const RunCancellationScope &) = delete;
+    RunCancellationScope & operator=(const RunCancellationScope &) = delete;
+};
+
+RunCancellationScope enter_cancellable_run_scope(
+    const std::shared_ptr<RunCancellationState> & run);
+void request_run_cancellation(const std::shared_ptr<RunCancellationState> & run);
+bool is_run_cancelled() noexcept;
+bool should_refuse_dispatch(ggml_backend_t backend);
+std::shared_ptr<BackendCancellationState> register_backend_cancellation_state(
+    ggml_backend_t backend);
+std::shared_ptr<BackendCancellationState> detach_backend_cancellation_state(
+    ggml_backend_t backend);
+void install_backend_cancellation_abort_hook(ggml_backend_t backend);
+std::shared_ptr<RunCancellationState> current_run_cancellation_state() noexcept;
+void set_thread_run_cancellation_state(std::shared_ptr<RunCancellationState> run);
+
 bool uses_host_graph_plan(BackendType type);
 bool uses_host_graph_plan(ggml_backend_t backend);
 bool requested_backend_uses_host_graph_plan(const BackendConfig & config);

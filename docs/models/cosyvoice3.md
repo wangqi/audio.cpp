@@ -104,6 +104,8 @@ Templates apply to text-to-speech and cloning, not voice conversion.
 | `reference_text` | text | empty | Transcript for prompt audio. |
 | `template_name` | `zero_shot`, `cross_lingual`, `instruct` | `zero_shot` | Request template. |
 | `instruct` | text | empty | Instruction text for `instruct` mode. Legacy `instruction` remains accepted. |
+| `language` | code or name | empty | Language of the text, a code or a name; used only by text normalization. `--language` and the `language` field of a server request set it too. |
+| `text_normalization` | bool | `false` | Rewrite numbers, dates, money and units of the text as words with the [shared text normalization](../framework/text_normalization.md) of the request `language`. The text is unchanged when the language is not set, is `auto` or has no pack (Cantonese). Control tokens (`[breath]`, `<strong>`), everything up to `<\|endofprompt\|>` and `reference_text` are not touched. |
 | `text_chunk_size` | integer > 0 | `600` | Long-form text chunk size. |
 | `text_chunk_mode` | `default`, `tag_aware`, `japanese`, `endline` | `default` | Framework text chunk mode. |
 | `max_tokens` | `-1` or integer > 0 | `-1` | Automatic maximum: 20 times the target text token count. |
@@ -154,6 +156,28 @@ Measured with the Q8_0 GGUF, voice cloning from `assets/resources/b.wav`, seed 1
 | Intel Xeon Gold 5412U (AVX-512) | 4 | 13.3 s -> 4.5 s | 112.7 s -> 107.5 s |
 | Intel Xeon Gold 5412U (AVX-512) | 16 | 7.0 s -> 1.6 s | 39.6 s -> 33.9 s |
 | Intel Xeon Gold 5412U (AVX-512) | 24 | 7.8 s -> 1.8 s | 36.9 s -> 31.9 s |
+
+## Troubleshooting background hiss on Vulkan
+
+If speech is clear on CPU but has persistent background hiss on Vulkan, try
+disabling Vulkan async execution. A user reported that this reduced or removed
+the hiss with CosyVoice3 Q8_0 on Windows 10 and a Radeon RX 6600
+([#1953](https://github.com/0xShug0/audio.cpp/issues/1953)).
+
+In PowerShell, run this before starting the CLI or server from the same window.
+Restart any running server for the change to take effect.
+
+```powershell
+$env:GGML_VK_DISABLE_ASYNC = "1"
+```
+
+This affects all models using Vulkan in that process and may reduce performance.
+To restore the default, remove the variable and restart the application. Setting
+it to `0` still disables async execution.
+
+```powershell
+Remove-Item Env:GGML_VK_DISABLE_ASYNC
+```
 
 ## Rockchip NPU (RKNN) estimator
 

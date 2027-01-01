@@ -143,6 +143,13 @@ if (AUDIOCPP_BUILD_NATIVE_MODEL_MANAGER)
     target_link_libraries(package_manager_http_test PRIVATE
         Threads::Threads audiocpp_package_manager audiocpp_cpp_httplib)
     add_test(NAME package_manager_http_test COMMAND package_manager_http_test)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_Interpreter_FOUND)
+        add_test(NAME package_manager_shared_files_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests/test_package_manager_shared_files.py"
+                $<TARGET_FILE:audiocpp_model_manager>)
+    endif()
     add_executable(package_manager_modelscope_test
         tests/unittests/test_package_manager_modelscope.cpp
     )
@@ -290,7 +297,15 @@ if (GGML_CPU OR ENGINE_ENABLE_WEBGPU OR ENGINE_ENABLE_CUDA)
     endif()
 endif()
 
-# vulkan_ssm_mamba1
+if (ENGINE_ENABLE_VULKAN AND NOT GGML_BACKEND_DL)
+    add_executable(vulkan_q4_f32_test tests/unittests/test_vulkan_q4_f32.cpp)
+    target_include_directories(vulkan_q4_f32_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/ggml/src/ggml-vulkan)
+    target_link_libraries(vulkan_q4_f32_test PRIVATE ggml ggml-vulkan)
+    add_test(NAME vulkan_q4_f32_test COMMAND vulkan_q4_f32_test)
+    set_tests_properties(vulkan_q4_f32_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
+endif()
+
+# vulkan
 if (ENGINE_ENABLE_VULKAN)
     add_executable(vulkan_ssm_mamba1_test tests/unittests/test_ssm_mamba1.cpp app/cli/args.cpp)
     target_link_libraries(vulkan_ssm_mamba1_test PRIVATE engine_runtime ggml)
@@ -298,4 +313,13 @@ if (ENGINE_ENABLE_VULKAN)
     add_test(NAME vulkan_ssm_mamba1_test COMMAND vulkan_ssm_mamba1_test --backend vulkan --log
         --log-file "${CMAKE_CURRENT_BINARY_DIR}/ssm-mamba1-vulkan.log")
     set_tests_properties(vulkan_ssm_mamba1_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
+    add_executable(vulkan_tq2_1_test tests/unittests/test_vulkan_tq2_1.cpp)
+    target_include_directories(vulkan_tq2_1_test PRIVATE external/ggml/src)
+    target_link_libraries(vulkan_tq2_1_test PRIVATE ggml)
+    add_test(NAME vulkan_tq2_1_test COMMAND vulkan_tq2_1_test)
+    set_tests_properties(vulkan_tq2_1_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
+    add_executable(vulkan_fa_overflow_test tests/unittests/test_vulkan_fa_overflow.cpp)
+    target_link_libraries(vulkan_fa_overflow_test PRIVATE ggml)
+    add_test(NAME vulkan_fa_overflow_test COMMAND vulkan_fa_overflow_test)
+    set_tests_properties(vulkan_fa_overflow_test PROPERTIES LABELS "extended;vulkan" SKIP_RETURN_CODE 77)
 endif()

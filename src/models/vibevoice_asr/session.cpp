@@ -4,6 +4,7 @@
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/model_routing.h"
 #include "engine/framework/runtime/partial_text.h"
@@ -656,7 +657,10 @@ runtime::TaskResult VibeVoiceASRSession::run(const runtime::TaskRequest & reques
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("VibeVoice-ASR offline run called on non-offline session");
     }
-    return (this->*assets_->impl->run)(request);
+    const auto wall_start = Clock::now();
+    auto result = (this->*assets_->impl->run)(request);
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+    return result;
 }
 
 runtime::TaskResult VibeVoiceASRSession::run_offline_request(const runtime::TaskRequest & request) {
@@ -937,22 +941,22 @@ VibeVoiceASRRequest VibeVoiceASRSession::make_request(const runtime::TaskRequest
         out.generation.num_beams = *value;
     }
     if (out.generation.max_new_tokens <= 0) {
-        throw std::runtime_error("VibeVoice-ASR max_tokens must be positive");
+        throw runtime::InvalidRequestError("VibeVoice-ASR max_tokens must be positive");
     }
     if (out.generation.num_beams <= 0) {
-        throw std::runtime_error("VibeVoice-ASR num_beams must be positive");
+        throw runtime::InvalidRequestError("VibeVoice-ASR num_beams must be positive");
     }
     if (!(out.generation.top_p > 0.0F && out.generation.top_p <= 1.0F) || !std::isfinite(out.generation.top_p)) {
-        throw std::runtime_error("VibeVoice-ASR top_p must be finite and in (0, 1]");
+        throw runtime::InvalidRequestError("VibeVoice-ASR top_p must be finite and in (0, 1]");
     }
     if (out.generation.top_k < 0) {
-        throw std::runtime_error("VibeVoice-ASR top_k must be non-negative");
+        throw runtime::InvalidRequestError("VibeVoice-ASR top_k must be non-negative");
     }
     if (!(out.generation.repetition_penalty > 0.0F) || !std::isfinite(out.generation.repetition_penalty)) {
-        throw std::runtime_error("VibeVoice-ASR repetition_penalty must be finite and positive");
+        throw runtime::InvalidRequestError("VibeVoice-ASR repetition_penalty must be finite and positive");
     }
     if (out.generation.temperature < 0.0F || !std::isfinite(out.generation.temperature)) {
-        throw std::runtime_error("VibeVoice-ASR temperature must be finite and non-negative");
+        throw runtime::InvalidRequestError("VibeVoice-ASR temperature must be finite and non-negative");
     }
     return out;
 }
@@ -967,7 +971,7 @@ std::vector<VibeVoiceASRSession::AudioChunkPlan> VibeVoiceASRSession::audio_chun
         return {};
     }
     if (mode == engine::audio::AudioChunkMode::QuietEnergy) {
-        throw std::runtime_error("VibeVoice-ASR does not support audio_chunk_mode=quiet_energy");
+        throw runtime::InvalidRequestError("VibeVoice-ASR does not support audio_chunk_mode=quiet_energy");
     }
 
     const auto & audio = *request.audio_input;
@@ -976,7 +980,7 @@ std::vector<VibeVoiceASRSession::AudioChunkPlan> VibeVoiceASRSession::audio_chun
         const auto seconds = engine::audio::parse_audio_chunk_seconds_override(request.options)
             .value_or(static_cast<float>(kDefaultAudioChunkSeconds));
         if (!(seconds > 0.0F)) {
-            throw std::runtime_error("VibeVoice-ASR audio_chunk_duration_sec must be positive");
+            throw runtime::InvalidRequestError("VibeVoice-ASR audio_chunk_duration_sec must be positive");
         }
         const auto options = engine::audio::VadAudioChunkOptions{
             static_cast<int64_t>(std::llround(static_cast<double>(seconds) * static_cast<double>(audio.sample_rate))),
@@ -984,7 +988,7 @@ std::vector<VibeVoiceASRSession::AudioChunkPlan> VibeVoiceASRSession::audio_chun
             static_cast<int64_t>(std::llround(0.25 * static_cast<double>(audio.sample_rate))),
         };
         if (options.max_chunk_samples <= 0) {
-            throw std::runtime_error("VibeVoice-ASR audio_chunk_duration_sec produced an empty chunk");
+            throw runtime::InvalidRequestError("VibeVoice-ASR audio_chunk_duration_sec produced an empty chunk");
         }
         const auto spans = engine::audio::plan_vad_audio_chunks(audio, vad_session(), options);
         std::vector<AudioChunkPlan> plan;
@@ -998,12 +1002,12 @@ std::vector<VibeVoiceASRSession::AudioChunkPlan> VibeVoiceASRSession::audio_chun
     const auto seconds = engine::audio::parse_audio_chunk_seconds_override(request.options)
         .value_or(static_cast<float>(kDefaultAudioChunkSeconds));
     if (!(seconds > 0.0F)) {
-        throw std::runtime_error("VibeVoice-ASR audio_chunk_duration_sec must be positive");
+        throw runtime::InvalidRequestError("VibeVoice-ASR audio_chunk_duration_sec must be positive");
     }
     const int64_t samples = static_cast<int64_t>(
         std::llround(static_cast<double>(seconds) * static_cast<double>(audio.sample_rate)));
     if (samples <= 0) {
-        throw std::runtime_error("VibeVoice-ASR audio_chunk_duration_sec produced an empty chunk");
+        throw runtime::InvalidRequestError("VibeVoice-ASR audio_chunk_duration_sec produced an empty chunk");
     }
     const auto chunks = engine::audio::plan_audio_chunks(
         frames,
@@ -1235,7 +1239,6 @@ runtime::StreamEvent VibeVoiceASRSession::process_streaming_model_normalized_chu
 
 runtime::TaskResult VibeVoiceASRSession::run_streaming_model(const runtime::TaskRequest & task_request) {
     const auto request = make_request(task_request);
-    const auto wall_start = Clock::now();
     const auto frontend_start = Clock::now();
     const auto audio = frontend_.normalize(request.audio);
     const auto chunks = streaming_audio_chunk_plan(audio);
@@ -1273,7 +1276,6 @@ runtime::TaskResult VibeVoiceASRSession::run_streaming_model(const runtime::Task
     streaming_audio_buffer_ = runtime::AudioBuffer{};
     debug::timing_log_scalar("vibevoice_asr_streaming.frontend_ms", engine::debug::elapsed_ms(frontend_start, frontend_end));
     debug::timing_log_scalar("vibevoice_asr_streaming.decode_ms", engine::debug::elapsed_ms(decoder_start, decoder_end));
-    debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
     debug::trace_log_scalar("vibevoice_asr_streaming.chunks", chunks.size());
     return result;
 }
@@ -1344,7 +1346,9 @@ runtime::TaskResult VibeVoiceASRSession::run_single(const VibeVoiceASRRequest & 
     debug::timing_log_scalar("vibevoice_asr.prompt_ms", engine::debug::elapsed_ms(prompt_start, prompt_end));
     debug::timing_log_scalar("vibevoice_asr.text_decoder_ms", engine::debug::elapsed_ms(decoder_start, decoder_end));
     debug::timing_log_scalar("vibevoice_asr.postprocess_ms", engine::debug::elapsed_ms(post_start, post_end));
-    debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
+    if (task_.mode == runtime::RunMode::Streaming) {
+        debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
+    }
     debug::trace_log_scalar("vibevoice_asr.prompt_tokens", prompt.input_ids.size());
     debug::trace_log_scalar("vibevoice_asr.speech_tokens", speech.frames);
     return result;

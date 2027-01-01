@@ -183,9 +183,17 @@ audiocpp_status guard(Fn && fn, audiocpp_status runtime_status = AUDIOCPP_ERR_RU
         g_last_error = e.what();
         return AUDIOCPP_ERR_INVALID_ARGUMENT;
     } catch (const std::exception & e) {
+        if (engine::core::is_run_cancelled()) {
+            g_last_error = std::string("cancelled: ") + e.what();
+            return AUDIOCPP_ERR_CANCELLED;
+        }
         g_last_error = e.what();
         return runtime_status;
     } catch (...) {
+        if (engine::core::is_run_cancelled()) {
+            g_last_error = "cancelled: unknown error";
+            return AUDIOCPP_ERR_CANCELLED;
+        }
         g_last_error = "unknown error";
         return runtime_status;
     }
@@ -305,6 +313,8 @@ struct audiocpp_session {
         std::string value;
     };
     std::optional<PreparedSeed> prepared_seed;
+    std::shared_ptr<engine::core::RunCancellationState> run_cancellation_state =
+        std::make_shared<engine::core::RunCancellationState>();
     // cancel and progress for app embedding // wangqi modified 2026-12-18
     engine::runtime::RunControlCallbacks run_control;
 
@@ -455,7 +465,6 @@ const char * audiocpp_status_string(audiocpp_status status) {
         case AUDIOCPP_ERR_OUT_OF_MEMORY: return "out of memory";
         case AUDIOCPP_ERR_OUT_OF_RANGE: return "index out of range";
         case AUDIOCPP_ERR_NOT_AVAILABLE: return "not available";
-        // cancel and progress for app embedding // wangqi modified 2026-12-18
         case AUDIOCPP_ERR_CANCELLED: return "cancelled";
     }
     return "unknown status";
@@ -805,7 +814,8 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
     if (session->mode != rt::RunMode::Offline) {
         return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
     }
-    return guard([&] {
+    auto scope = engine::core::enter_cancellable_run_scope(session->run_cancellation_state);
+    audiocpp_status status = guard([&] {
         /* cancel and progress for app embedding // wangqi modified 2026-12-18
          * The scope covers prepare (lazy weight upload) and the run; a cancel
          * unwinds both, and the partial result never reaches out_result. */
@@ -824,6 +834,16 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
         *out_result = handle.release();
         return AUDIOCPP_OK;
     });
+    if (status == AUDIOCPP_OK &&
+        session->run_cancellation_state->run_stopped.load(std::memory_order_acquire)) {
+        if (*out_result != nullptr) {
+            audiocpp_result_free(*out_result);
+            *out_result = nullptr;
+        }
+        g_last_error = "cancelled: run stopped by request";
+        return AUDIOCPP_ERR_CANCELLED;
+    }
+    return status;
 }
 
 // cancel and progress for app embedding // wangqi modified 2026-12-18
@@ -984,6 +1004,18 @@ audiocpp_status audiocpp_session_run_batch_callback(audiocpp_session * session,
         }
         return AUDIOCPP_OK;
     });
+}
+
+/* ------------------------------------------------------------------ */
+/* Cancellation                                                        */
+/* ------------------------------------------------------------------ */
+
+audiocpp_status audiocpp_cancel_session(audiocpp_session * session) {
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    engine::core::request_run_cancellation(session->run_cancellation_state);
+    return AUDIOCPP_OK;
 }
 
 /* ------------------------------------------------------------------ */

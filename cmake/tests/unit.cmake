@@ -28,6 +28,24 @@ add_engine_test(audiotools_loudness_test tests/unittests/test_audiotools_loudnes
 # backend_device_resolution
 add_engine_test(backend_device_resolution_test tests/unittests/test_backend_device_resolution.cpp)
 
+# Beat This! log-mel extraction, chunk aggregation and peak picking
+if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(beat_this_processing_test tests/beat_this/processing.cpp)
+endif()
+
+# TinyASR input checks, text cleanup, segmentation and decoder searches
+if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(tinyasr_processing_test tests/tinyasr/processing.cpp)
+    # A search that does not end is one of the failures checked there.
+    set_tests_properties(tinyasr_processing_test PROPERTIES TIMEOUT 60)
+endif()
+
+# cancellation state
+add_engine_test(cancel_state_test tests/unittests/test_cancel_state.cpp)
+
+# graph executor
+add_engine_test(graph_executor_test tests/unittests/test_graph_executor.cpp)
+
 # Bundled asset paths beside the module (default VAD model)
 add_engine_test(bundled_assets_test tests/unittests/test_bundled_assets.cpp $<TARGET_FILE_DIR:bundled_assets_test>)
 
@@ -76,6 +94,9 @@ add_engine_test(chinese_normalization_test tests/unittests/test_chinese_normaliz
 add_engine_test(ascii_transliteration_test tests/unittests/test_ascii_transliteration.cpp --log)
 audiocpp_use_utf8_codepage(ascii_transliteration_test)
 
+add_engine_test(japanese_text_test tests/unittests/test_japanese_text.cpp --log)
+audiocpp_use_utf8_codepage(japanese_text_test)
+
 add_engine_test(mandarin_pinyin_test tests/unittests/test_mandarin_pinyin.cpp --log)
 audiocpp_use_utf8_codepage(mandarin_pinyin_test)
 target_link_libraries(mandarin_pinyin_test PRIVATE Threads::Threads)
@@ -94,6 +115,26 @@ target_compile_definitions(citrinet_tokenizer_decode_test PRIVATE
 
 # conv1d_pertap_fast_path
 add_engine_test(conv1d_pertap_fast_path_test tests/unittests/test_conv1d_pertap_fast_path.cpp)
+
+# col2im_channel_fast (Metal only)
+if (ENGINE_ENABLE_METAL)
+    add_engine_test(col2im_channel_fast_test tests/unittests/test_col2im_channel_fast.cpp)
+    set_tests_properties(col2im_channel_fast_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# metal_q8_pair_matvec (Metal only): opt-in Q8_0 two-row matvec lowering
+if (ENGINE_ENABLE_METAL)
+    add_engine_test(metal_q8_pair_matvec_test tests/unittests/test_metal_q8_pair_matvec.cpp)
+    set_tests_properties(metal_q8_pair_matvec_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# fish_fast_sample_metal (Metal only): Fish Audio model-local fast-AR Metal sampler
+if (ENGINE_ENABLE_METAL AND APPLE AND TARGET engine_fish_audio_metal_sampler)
+    add_engine_test(fish_fast_sample_metal_test tests/unittests/test_fish_fast_sample_metal.cpp)
+    target_include_directories(fish_fast_sample_metal_test PRIVATE "${CMAKE_SOURCE_DIR}/src/models/fish_audio")
+    target_link_libraries(fish_fast_sample_metal_test PRIVATE engine_fish_audio_metal_sampler)
+    set_tests_properties(fish_fast_sample_metal_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # convnext_modules
 add_engine_test(convnext_modules_test
@@ -114,6 +155,8 @@ endif()
 
 # ctc_host_decoder
 add_engine_test(ctc_host_decoder_test tests/unittests/test_ctc_host_decoder.cpp)
+add_engine_test(hotword_decoder_test tests/unittests/test_hotword_decoder.cpp)
+audiocpp_use_utf8_codepage(hotword_decoder_test)
 
 # Synthetic CUDA operator and random-generator checks
 if (ENGINE_ENABLE_CUDA)
@@ -135,6 +178,22 @@ if (ENGINE_ENABLE_CUDA)
     set_tests_properties(torch_random_cuda_multi_device_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# discrete_sampling
+add_engine_test(discrete_sampling_test tests/unittests/test_discrete_sampling.cpp)
+
+# decoder_write_only_cache
+add_engine_test(decoder_write_only_cache_test tests/unittests/test_decoder_write_only_cache.cpp)
+
+# snake1d_metal: Snake1dModule numerical/dispatch parity and Metal GGML_OP_SNAKE_1D kernel
+add_engine_test(snake1d_metal_test tests/unittests/test_snake1d_metal.cpp)
+if (ENGINE_ENABLE_METAL)
+    target_compile_definitions(snake1d_metal_test PRIVATE ENGINE_TEST_EXPECT_METAL=1)
+    set_tests_properties(snake1d_metal_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# semantic_dac_vae_runtime: toggle topology, parity, and graph allocation diagnostics
+add_engine_test(semantic_dac_vae_runtime_test tests/unittests/test_semantic_dac_vae_runtime.cpp)
+
 # device_denoiser_runtime
 add_engine_test(device_denoiser_runtime_test
     tests/unittests/test_device_denoiser_runtime.cpp
@@ -151,6 +210,7 @@ add_engine_test(dit_runtime_test
 # encoder_module
 
 add_engine_test(encoder_module_test tests/unittests/test_encoder_modules.cpp)
+target_include_directories(encoder_module_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/ggml/src/ggml-vulkan)
 
 # espeak
 add_engine_test(espeak_data_test tests/unittests/test_espeak_data.cpp)
@@ -166,8 +226,14 @@ add_library(espeak_test_missing_symbol SHARED tests/unittests/espeak_test_librar
 target_link_libraries(espeak_test_missing_symbol PRIVATE Threads::Threads)
 target_compile_definitions(espeak_test_missing_symbol PRIVATE ESPEAK_TEST_MISSING_SYMBOL=1)
 
-# Expert quantization and LoRA switching (Drama3)
+# Vocabulary file and prompt assembly (F5-TTS)
+if (f5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(f5_tts_prompt_test tests/f5_tts/prompt.cpp)
+endif()
+
+# Prompt chunking, expert quantization and LoRA switching (Drama3)
 if (fish_drama3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(fish_drama3_chunk_speaker_test tests/fish_drama3/chunk_speaker_test.cpp)
     add_engine_test(fish_drama3_expert_quantization_test
         tests/fish_drama3/expert_quantization_test.cpp)
     add_engine_test(fish_drama3_lora_test tests/fish_drama3/lora_test.cpp)
@@ -191,6 +257,10 @@ add_engine_test(hf_tokenizer_vocab_bounds_test tests/unittests/test_hf_tokenizer
 # hf_unigram_tokenizer
 add_engine_test(hf_unigram_tokenizer_test tests/unittests/test_hf_unigram_tokenizer.cpp)
 
+if (higgs_audio_stt IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(higgs_audio_stt_attention_mask_test tests/higgs_audio_stt/attention_mask.cpp)
+endif()
+
 # Duration and Torch noise parity (Irodori-TTS)
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(irodori_duration_noise_test tests/irodori_tts/test_duration_noise.cpp)
@@ -211,6 +281,18 @@ add_engine_test(mel_spectrogram_frontend_test tests/unittests/test_mel_spectrogr
 # midi_file
 add_engine_test(midi_file_test tests/unittests/test_midi_file.cpp)
 
+# pokka_tts frame noise, English text, config validation and chunking (no checkpoint)
+if (pokka_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(pokka_tts_frontend_test tests/pokka_tts/test_frontend.cpp)
+    add_engine_test(pokka_tts_assets_test tests/pokka_tts/test_assets.cpp)
+    add_engine_test(pokka_tts_chunking_test tests/pokka_tts/test_chunking.cpp)
+endif()
+
+# musicgen delay pattern, sinusoidal positions and sampling (header-only components)
+if (musicgen IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(musicgen_pattern_test tests/musicgen/test_pattern.cpp)
+endif()
+
 # Framework model-family routing contracts
 add_engine_test(model_routing_test
     tests/unittests/test_model_routing.cpp
@@ -220,6 +302,11 @@ add_engine_test(model_routing_test
 add_engine_test(model_spec_system_test tests/unittests/test_model_spec_system.cpp)
 target_compile_definitions(model_spec_system_test
     PRIVATE AUDIOCPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+# Apple positional reads on synthetic GGUF expert banks
+if (APPLE)
+    add_engine_test(apple_expert_reader_test tests/unittests/test_apple_expert_reader.cpp)
+endif()
 
 # moe_engine
 add_engine_test(moe_engine_test tests/unittests/test_moe_engine.cpp --log)
@@ -242,6 +329,11 @@ target_include_directories(moe_prepared_graph_test PRIVATE external/ggml/src)
 if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemo_conformer_ctc_test tests/nemo_conformer_ctc/test_nemo_conformer_ctc.cpp)
     target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
+# Nemotron 3 Diarization CPU extra-buffer weight loading and graph validation
+if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(nemotron_3_diar_cpu_repack_test tests/nemotron_3_diar/cpu_repack_test.cpp)
 endif()
 
 # NEON tensor, block and vocoder component checks
@@ -276,6 +368,10 @@ target_include_directories(prepared_graph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 
 # quantize_chunking
 add_engine_test(quantize_chunking_test tests/unittests/test_quantize_chunking.cpp)
+
+if (qwen3_asr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(qwen3_asr_cpu_repack_test tests/qwen3_asr/cpu_repack_test.cpp)
+endif()
 
 # Voice-clone speaker mel and reference-audio resampling (Qwen3-TTS)
 if (qwen3_tts IN_LIST AUDIOCPP_LINKED_MODELS)
@@ -352,15 +448,18 @@ set_tests_properties(server_model_slots_test PROPERTIES TIMEOUT 60)
 add_executable(server_parallel_lifecycle_test tests/unittests/test_server_parallel_lifecycle.cpp)
 add_executable(server_multipart_detail_options_test tests/unittests/test_server_multipart_detail_options.cpp)
 add_executable(server_voices_test tests/unittests/test_server_voices.cpp)
+add_executable(server_client_disconnect_test tests/unittests/test_server_client_disconnect.cpp)
 add_executable(server_runtime_selection_test tests/unittests/test_server_runtime_selection.cpp)
 add_executable(server_voice_preset_test tests/unittests/test_server_voice_preset.cpp)
 add_executable(server_request_errors_test tests/unittests/test_server_request_errors.cpp)
 foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test
-        server_voices_test server_runtime_selection_test server_voice_preset_test server_request_errors_test)
+        server_voices_test server_runtime_selection_test server_voice_preset_test server_request_errors_test
+        server_client_disconnect_test)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 set_tests_properties(server_parallel_lifecycle_test PROPERTIES TIMEOUT 90)
 set_tests_properties(server_multipart_detail_options_test server_voices_test server_runtime_selection_test
+    server_client_disconnect_test
     PROPERTIES TIMEOUT 60)
 
 add_engine_test(server_pcm16_encode_test tests/unittests/test_server_pcm16_encode.cpp)
@@ -368,7 +467,8 @@ add_engine_test(server_detail_stream_test tests/unittests/test_server_detail_str
 add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
 foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
         server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test
-        server_runtime_selection_test server_voice_preset_test server_request_errors_test)
+        server_runtime_selection_test server_voice_preset_test server_request_errors_test
+        server_client_disconnect_test)
     target_include_directories(${target} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/app/server
         "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
@@ -380,7 +480,7 @@ foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test serve
 endforeach()
 foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
         server_runtime_selection_test server_voice_preset_test server_request_errors_test
-        server_multipart_detail_options_test server_voices_test)
+        server_multipart_detail_options_test server_voices_test server_client_disconnect_test)
     target_link_libraries(${target} PRIVATE server_test_serial)
 endforeach()
 foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test)
@@ -443,6 +543,7 @@ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 # text_normalization
 add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
 add_engine_test(text_normalization_frontend_test tests/unittests/test_text_normalization_frontend.cpp --log)
+add_engine_test(language_normalizer_test tests/unittests/test_language_normalizer.cpp)
 add_engine_test(text_language_test tests/unittests/test_text_language.cpp --log)
 if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS AND kitten_tts IN_LIST AUDIOCPP_LINKED_MODELS AND mms_forced_aligner IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(model_language_mapping_test tests/unittests/test_model_language_mapping.cpp --log)
@@ -520,6 +621,12 @@ add_engine_test(weight_adapter_source_test tests/unittests/test_weight_adapter_s
 
 # zipformer_modules
 add_engine_test(zipformer_modules_test tests/unittests/test_zipformer_modules.cpp)
+
+# zonos3_small: chat-format rows, generation programs, tag normalization and host sampling
+if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(zonos3_small_prompt_test tests/zonos3_small/prompt_test.cpp
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/zonos3_small/prompt_cases.json")
+endif()
 
 # conv1d_direct: the direct Conv1d / ConvTranspose1d custom op against the ggml im2col path
 add_engine_test(conv1d_direct_test tests/unittests/test_conv1d_direct.cpp)

@@ -4,6 +4,7 @@
 #include "engine/models/ace_music/render.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/io/filesystem.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/yaml.h"
 #include "engine/framework/runtime/options.h"
@@ -274,9 +275,12 @@ public:
                                                }},
                  {"text_embedding", "ggml", {{"ggml", {core::BackendType::Cpu, execution.backend_type()}, {}, {}, {}}}},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
-            const auto memory_level = runtime::parse_memory_saver_level(
-                runtime::find_option(options().options, {"ace_music.mem_saver", "mem_saver"}).value_or("off"));
-            const bool mem_saver = memory_level != runtime::MemorySaverLevel::Off;
+            const auto legacy_saver = runtime::find_option(options().options, {"ace_music.mem_saver", "mem_saver"});
+            const auto level = runtime::parse_int_option(options().options, {"ace_music.mem_saver_level", "mem_saver_level"});
+            if (legacy_saver && level)
+                throw runtime::InvalidRequestError("ace_music.mem_saver and ace_music.mem_saver_level are mutually exclusive");
+            const int memory_level = legacy_saver ? runtime::parse_bool_option(*legacy_saver, "ace_music.mem_saver")
+                                                  : level.value_or(0);
             const bool implicit_gemm = runtime::parse_bool_option(
                 runtime::find_option(options().options,
                     {"ace_music.vae_implicit_gemm", "vae_implicit_gemm", "decoder_implicit_gemm"}).value_or("true"),
@@ -291,7 +295,7 @@ public:
             if (tile_frames <= assets_->decoder_chunk_overlap || tile_frames > assets_->decoder_chunk_frames)
                 throw runtime::InvalidRequestError("ACE Music vae_tile_frames must exceed the decoder overlap and not exceed its checkpoint chunk_frames");
             std::unique_ptr<core::ExecutionContext> encoder_execution;
-            const auto encoder_backend = mem_saver ? core::BackendType::Cpu :
+            const auto encoder_backend = memory_level >= 1 ? core::BackendType::Cpu :
                 plan.at("text_encoder").backend.value_or(execution.backend_type());
             const auto embedding_backend = plan.at("text_embedding").backend.value_or(
                 cuda_hip ? core::BackendType::Cpu : encoder_backend);
@@ -300,7 +304,7 @@ public:
             if (embedding_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
                 encoder_execution = std::make_unique<core::ExecutionContext>(
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
-            if (mem_saver)
+            if (memory_level >= 1)
                 tile_frames = std::min<int64_t>(tile_frames, 64);
             const auto perf_mode = runtime::find_option(options().options, {"ace_music.perf_mode", "perf_mode"}).value_or("off");
             if (perf_mode != "off" && perf_mode != "cuda_perf")
@@ -315,7 +319,7 @@ public:
             const auto overlap_option = runtime::find_option(options().options, {"ace_music.pipeline_overlap", "pipeline_overlap"});
             const bool explicit_overlap = overlap_option && runtime::parse_bool_option(*overlap_option, "ace_music.pipeline_overlap");
             const bool release_default =
-                memory_level == runtime::MemorySaverLevel::Aggressive && offline && !explicit_overlap;
+                memory_level >= 2 && offline && !explicit_overlap;
             stage_release_ = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"ace_music.stage_release", "stage_release"}).value_or(release_default ? "true" : "false"),
                 "ace_music.stage_release");
@@ -402,11 +406,22 @@ public:
         for (size_t first = 0; first < order.size();) {
             const auto started = std::chrono::steady_clock::now();
             std::vector<Song> songs;
-            for (size_t i = first; i < order.size() && songs.size() < LanguageModel::max_batch_size && depth(order[i]) == depth(order[first]); ++i)
-                songs.push_back(plan_song(requests[order[i]]));
+            const auto group_depth = depth(order[first]);
+            std::vector<size_t> indices;
+            while (first < order.size() && songs.size() < LanguageModel::max_batch_size && depth(order[first]) == group_depth) {
+                const auto index = order[first++];
+                auto song = plan_song(requests[index]);
+                if (song.score_only) {
+                    on_result(index, std::move(song.result));
+                } else {
+                    indices.push_back(index);
+                    songs.push_back(std::move(song));
+                }
+            }
+            if (songs.empty()) continue;
             generate_music(songs, false, started);
-            for (auto & song : songs)
-                on_result(order[first++], std::move(song.result));
+            for (size_t i = 0; i < songs.size(); ++i)
+                on_result(indices[i], std::move(songs[i].result));
         }
     }
 
@@ -416,6 +431,7 @@ private:
 
     struct Song {
         std::string prefix, solver;
+        bool score_only = false;
         bool semantic_only = false;
         bool export_semantic = false;
         uint32_t seed;
@@ -441,7 +457,10 @@ private:
         if (frames < 32 || frames > kMaxWindowFrames)
             throw runtime::InvalidRequestError("ACE Music stream_frames_per_event must be between 32 and 768");
         songs.push_back(plan_song(request, streaming));
-        generate_music(songs, streaming, started, policy, frames);
+        if (songs.front().score_only)
+            debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+        else
+            generate_music(songs, streaming, started, policy, frames);
         return std::move(songs.front().result);
     }
 
@@ -458,19 +477,36 @@ private:
         const auto seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(42);
         Song song;
         const auto stop_after = runtime::find_option(request.options, {"stop_after"}).value_or("audio");
-        if (stop_after != "audio" && stop_after != "semantic")
-            throw runtime::InvalidRequestError("ACE Music stop_after must be audio or semantic, got '" + stop_after + "'");
+        if (stop_after != "audio" && stop_after != "semantic" && stop_after != "abc")
+            throw runtime::InvalidRequestError("ACE Music stop_after must be abc, semantic or audio, got '" + stop_after + "'");
+        song.score_only = stop_after == "abc";
         song.semantic_only = stop_after == "semantic";
-        if (streaming && song.semantic_only)
-            throw runtime::InvalidRequestError("ACE Music stop_after=semantic requires offline mode");
+        if (streaming && (song.score_only || song.semantic_only))
+            throw runtime::InvalidRequestError("ACE Music stop_after=" + stop_after + " requires offline mode");
         song.export_semantic = song.semantic_only || runtime::parse_bool_option(
             runtime::find_option(request.options, {"export_semantic"}).value_or("false"), "export_semantic");
         const auto duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(30);
         const auto depth = runtime::parse_int_option(request.options, {"loop_depth"}).value_or(assets_->default_loop_depth);
         const auto steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(15);
         const auto solver = runtime::find_option(request.options, {"sampler_mode"}).value_or("ab3");
-        const bool score = runtime::parse_bool_option(
+        auto abc = runtime::find_option(request.options, {"abc"}).value_or("");
+        if (const auto path = runtime::find_option(request.options, {"abc_file"})) {
+            if (!abc.empty())
+                throw runtime::InvalidRequestError("ACE Music accepts only one of abc and abc_file");
+            if (!io::is_existing_file(*path))
+                throw runtime::InvalidRequestError("ACE Music abc_file does not exist: " + *path);
+            abc = io::read_text_file(*path);
+        }
+        if (request.options.count("abc") || request.options.count("abc_file")) {
+            if (song.score_only)
+                throw runtime::InvalidRequestError("ACE Music stop_after=abc requires generating a new score");
+            if (abc.find_first_not_of(" \t\r\n") == std::string::npos ||
+                abc.find("<abc>") != std::string::npos || abc.find("</abc>") != std::string::npos)
+                throw runtime::InvalidRequestError("ACE Music expects nonempty ABC notation without <abc> tags");
+        }
+        const bool generate_score = runtime::parse_bool_option(
             runtime::find_option(request.options, {"generate_score"}).value_or("false"), "generate_score");
+        const bool score = generate_score || song.score_only || !abc.empty();
         if (duration > 600 || duration < .08 || steps < 1)
             throw runtime::InvalidRequestError("ACE Music duration_sec must be 0.08–600 and num_inference_steps must be positive");
         auto lyrics = runtime::find_option(request.options, {"lyrics"}).value_or("");
@@ -488,7 +524,8 @@ private:
         // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
         // Budgets: plan 1024 (shared by its retries), abc 8192 when scored, music duration * 25 frames.
         const auto music_budget = static_cast<int64_t>(std::floor(duration * 25));
-        lm_progress_begin(kPlanBudget + (score ? kAbcBudget : 0) + music_budget);
+        // A given score (abc / abc_file) runs no abc pass and stop_after=abc no music pass // wangqi modified 2027-01-01
+        lm_progress_begin(kPlanBudget + (score && abc.empty() ? kAbcBudget : 0) + (song.score_only ? 0 : music_budget));
         for (int attempt = 0; attempt < 5; ++attempt) {
             const auto tokens = sample_stage(chat + plan, "plan", seed, depth, kPlanBudget);
             plan += assets_->lm_tokenizer->decode(tokens);
@@ -531,16 +568,21 @@ private:
             std::to_string(static_cast<int64_t>(std::ceil(duration))) + " seconds\n<|endoftext|>\n";
         const auto lyric = "# Languages\n" + language + "\n\n# Lyric\n" + lyrics + "<|endoftext|>\n";
         auto prefix = chat + plan;
-        if (score) {
+        if (score && abc.empty()) {
             const auto tokens = sample_stage(prefix + "\n<abc>\n", "abc", seed, depth, kAbcBudget);
-            auto abc = assets_->lm_tokenizer->decode(tokens);
+            abc = assets_->lm_tokenizer->decode(tokens);
             const auto end = abc.find("</abc>");
             if (end == std::string::npos)
                 throw std::runtime_error("ACE Music language model did not close its ABC score");
-            prefix += "\n<abc>\n" + abc.substr(0, end + 6);
+            abc.resize(end);
             // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
             lm_progress_finish_pass(kAbcBudget);
+            song.result.output_artifacts.push_back(runtime::make_text_artifact(
+                runtime::ArtifactKind::Custom, "score", abc,
+                {{"mime", "text/vnd.abc"}, {"format", "abc"}, {"extension", "abc"}, {"source", "generated"}}));
+            if (song.score_only) return song;
         }
+        if (score) prefix += "\n<abc>\n" + abc + "</abc>";
         prefix += "\n\n";
         // one forward-only planner bar across the plan, abc and music passes // wangqi modified 2026-12-19
         const auto maximum = music_budget;

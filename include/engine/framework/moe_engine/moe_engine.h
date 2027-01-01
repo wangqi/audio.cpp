@@ -9,6 +9,8 @@
 #include <memory>
 #include <vector>
 
+namespace engine::core { class MatmulWeightStore; }
+
 namespace engine::moe {
 class MoePreparedGraph;
 
@@ -61,6 +63,8 @@ struct EngineConfig {
     // Pinned staged experts: a step needing more experts than the cache holds uploads the next group into one half
     // of the cache while the other half computes. False keeps whole-cache groups in strict upload/compute turns.
     bool overlap_prefill = true;
+    // Apple only: read misses with positional I/O before publishing staged slots.
+    bool pread_experts = false;
 };
 enum class ProjectionRole { Up, Gate, Down };
 struct ExpertTensorBinding {
@@ -78,6 +82,16 @@ struct LayerMath {
     RoutingConfig routing;
     ExpertMath experts;
 };
+struct LayerSpec {
+    LayerBindings bindings;
+    LayerMath math;
+};
+
+// Select one resident store before registering the layers with MoeEngine.
+core::BackendWeightStore & select_expert_weight_store(
+    core::MatmulWeightStore & stores, const assets::TensorSource & source, const EngineConfig & config,
+    bool repack, const std::vector<LayerSpec> & layers, int64_t prefill_rows);
+
 struct LayerId {
     size_t index = 0;
     const void * owner = nullptr;

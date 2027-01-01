@@ -51,8 +51,9 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 
 #define AUDIOCPP_ABI_VERSION_MAJOR 0
-/* cancel and progress for app embedding // wangqi modified 2026-12-18 */
-#define AUDIOCPP_ABI_VERSION_MINOR 8
+/* 0.9 = upstream 0.8 (audiocpp_cancel_session) plus the fork's abort and progress callbacks, which the fork's
+ * own earlier 0.8 had without audiocpp_cancel_session // wangqi modified 2027-01-01 */
+#define AUDIOCPP_ABI_VERSION_MINOR 9
 #define AUDIOCPP_ABI_VERSION_PATCH 0
 
 /* Packed as (major << 16) | (minor << 8) | patch. A caller built against a
@@ -78,8 +79,6 @@ typedef enum audiocpp_status {
     AUDIOCPP_ERR_OUT_OF_MEMORY = 5,
     AUDIOCPP_ERR_OUT_OF_RANGE = 6,
     AUDIOCPP_ERR_NOT_AVAILABLE = 7,
-    /* cancel and progress for app embedding // wangqi modified 2026-12-18 */
-    /* Added in ABI 0.8: the session's abort callback stopped the call. */
     AUDIOCPP_ERR_CANCELLED = 8
 } audiocpp_status;
 
@@ -318,7 +317,7 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run(audiocpp_session * session,
                                                   audiocpp_result ** out_result);
 
 /* cancel and progress for app embedding // wangqi modified 2026-12-18 */
-/* Added in ABI 0.8. Callbacks for audiocpp_session_run and
+/* Fork addition, ABI 0.9 here. Callbacks for audiocpp_session_run and
  * audiocpp_session_prepare, invoked synchronously on the calling thread.
  *
  * The abort callback is polled at the model's checkpoints (a decoded token
@@ -397,6 +396,21 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run_batch_callback(
     size_t count,
     audiocpp_batch_result_callback callback,
     void * user_data);
+
+/* ------------------------------------------------------------------ */
+/* Cancellation                                                        */
+/* ------------------------------------------------------------------ */
+
+/* Added in ABI 0.8. Ask one session's active offline run to stop.
+ * This function is safe to call from another thread while the session's run
+ * is active.
+ * Returns AUDIOCPP_ERR_INVALID_ARGUMENT for NULL; otherwise AUDIOCPP_OK.
+ * Cancellation is per session and is a no-op before or after a run.
+ * A stopped run returns AUDIOCPP_ERR_CANCELLED and no result.
+ * Streaming and native batch runs are not covered.
+ * After a stop, the caller must discard the session; the model may be
+ * retained. */
+AUDIOCPP_API audiocpp_status audiocpp_cancel_session(audiocpp_session * session);
 
 /* ------------------------------------------------------------------ */
 /* Request                                                             */

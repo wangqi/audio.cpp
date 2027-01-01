@@ -4,15 +4,20 @@
 |---|---|---|---|
 | Apollo | `apollo` | `s2s` music restoration | [Apollo](models/apollo.md) |
 | AudioSR | `audiosr` | `s2s` audio super-resolution | [AudioSR](#audiosr) |
+| Beat This! | `beat_this` | `midi` beat and downbeat tracking | [Beat This!](models/beat_this.md) |
 | BS-RoFormer | `bs_roformer` | `sep` | [BS-RoFormer](#bs-roformer) |
 | Built-in audio utilities | `builtin_audio_utils` | `s2s` denoise/enhance/super-resolution | [Built-in audio utilities](#built-in-audio-utilities) |
 | Chatterbox | `chatterbox` | `vc` (also TTS and cloning) | [Chatterbox](tts.md#chatterbox) |
 | ControlFoley | `controlfoley` | `gen` Foley/SFX generation | [ControlFoley](#controlfoley) |
 | CosyVoice3 | `cosyvoice3` | `vc` (also TTS and cloning) | [CosyVoice3](models/cosyvoice3.md#voice-conversion) |
 | DBS | `dbs` | `sep` dialogue/music/SFX | [DBS](models/dbs.md) |
+| DeFormer | `deformer` | `sep` 12 instrument-family stems | [DeFormer](models/deformer.md) |
 | Dettato (experimental) | `dettato` | `midi` multi-instrument audio transcription | [Dettato](models/dettato.md) |
+| DialogueSidon2 | `dialogue_sidon2` | `sep` two-speaker dialogue separation and restoration | [DialogueSidon2](models/dialogue_sidon2.md) |
 | GTCRN | `gtcrn`, `gtcrn_dns3`, `gtcrn_vctk`, `gtcrn_streaming` | framework denoise utility API | [GTCRN](#gtcrn) |
+| Haru | `haru` | `s2s` full-duplex conversation | [Haru](community_models/haru.md) |
 | HTDemucs | `htdemucs` | `sep` | [HTDemucs](#htdemucs) |
+| HTDemucs 6-stem | `htdemucs_6stems` | `sep` | [HTDemucs 6-stem](#htdemucs-6-stem) |
 | LFM2.5-Audio | `lfm2_audio` | `s2s` spoken chat (also `asr`, `tts`) | [LFM2.5-Audio](models/lfm2_audio.md) |
 | LFM3-Audio | `lfm3_audio` | `s2s` spoken chat (also `asr`, `tts`) | [LFM3-Audio](models/lfm3_audio.md) |
 | MeanVC2 | `meanvc2` | `vc` | [MeanVC2](#meanvc2) |
@@ -21,6 +26,7 @@
 | MioCodec | `miocodec` | `vc`, `s2s` | [MioCodec](#miocodec) |
 | MossFormer2 | `mossformer2` | `sep` speech separation, `s2s` enhancement/super-resolution | [MossFormer2](models/mossformer2.md) |
 | MuScriptor | `muscriptor` | audio to MIDI/events | [MuScriptor](#muscriptor) |
+| Overtone | `overtone` | `s2s` stereo bandwidth extension | [Overtone](models/overtone.md) |
 | PersonaPlex | `personaplex` | `s2s` | [PersonaPlex](#personaplex) |
 | Real-time RE-USE | `realtime_reuse` | Offline / streaming `s2s` speech restoration | [Real-time RE-USE](models/realtime_reuse.md) |
 | RE-USE | `reuse` | `s2s` speech restoration | [RE-USE](models/reuse.md) |
@@ -28,10 +34,9 @@
 | RVC | `rvc` | `vc` | [RVC](#rvc) |
 | SAM Audio | `sam_audio` | `s2s` prompt-conditioned separation | [SAM Audio](models/sam_audio.md) |
 | Seed-VC | `seed_vc` | `vc`, `svc` | [Seed-VC](#seed-vc) |
-| SheetSage2 | `sheetsage2` | `midi` audio to ABC score | [SheetSage2](#sheetsage2) |
+| SheetSage2 | `sheetsage2` | `midi` audio to ABC, MIDI and events | [SheetSage2](#sheetsage2) |
 | Sidon | `sidon` | `s2s` single-speaker speech restoration | [Sidon](models/sidon.md) |
 | SoulX-Singer SVC | `soulx_singer` | `svc` singing voice conversion | [SoulX-Singer](models/soulx_singer.md) |
-| DialogueSidon2 | `dialogue_sidon2` | `sep` two-speaker dialogue separation and restoration | [DialogueSidon2](models/dialogue_sidon2.md) |
 | TF-GridNet | `tf_gridnet` | `sep` | [TF-GridNet](models/tf_gridnet.md) |
 | Tone Color VC | `tone_color_vc` | `vc` | [Tone Color VC](models/tone_color_vc.md) |
 | UniverSR | `universr` | `s2s` audio/speech super-resolution | [UniverSR](models/universr.md) |
@@ -589,17 +594,25 @@ audiocpp_cli --task vc --family seed_vc --model models/Seed-VC --backend cuda --
 
 ## SheetSage2
 
-SheetSage2 transcribes music into an ABC score. It uses the `midi` task route but
-writes ABC notation, not a binary MIDI file.
+Select the output of the offline `midi` task with the `output_format` request option.
+
+| `output_format` | Returned artifacts |
+|---|---|
+| `abc` (default) | ABC score and timed events JSON |
+| `midi` | Standard MIDI file with separate Vocal, Ins and Chords tracks when present |
+| `json` | Timed events JSON only |
+
+Use `--out-dir transcription` to save both default artifacts or `--out score.abc` for the score alone.
+To export MIDI directly, run
 
 ```bash
 audiocpp_cli --task midi --family sheetsage2 \
   --model models/SheetSage2-GGUF/sheetsage2-orig.gguf \
   --backend cuda --threads 8 --audio song.wav \
-  --out score.abc --log
+  --request-option output_format=midi --out transcription.mid --log
 ```
 
-Use the original-precision package; Q8 is not supported. The resulting score can
+Use the original-precision package; Q8 is not supported. The default ABC score can
 condition [YuE2](models/yue2.md) through `abc_file` with `cot=melody` or `cot=full`.
 
 ### Encoder attention memory

@@ -8,6 +8,8 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | AuK (experimental) | `auk` | `tts`, `clon`, `gen` editing | [AuK](models/auk.md) |
 | BreezeTTS 2 | `breeze_tts` | `tts`, `clon` | [BreezeTTS 2](models/breeze_tts.md) |
 | Chatterbox | `chatterbox` | `tts`, `clon`, `vc` | [Chatterbox](#chatterbox) |
+| Chatterbox Turbo | `chatterbox_turbo` | `tts` | [Chatterbox Turbo](#chatterbox-turbo) |
+| Chotu-TTS v0.3 | `chotu_tts` | `tts` | [Chotu-TTS](models/chotu_tts.md) |
 | Confucius4-TTS | `confucius4_tts` | `tts`, `clon` | [Confucius4-TTS](#confucius4-tts) |
 | CosyVoice3 | `cosyvoice3` | `tts`, `clon` | [CosyVoice3](models/cosyvoice3.md) |
 | DotTTS | `dots_tts` | `tts`, `clon` | [DotTTS](#dottts) |
@@ -27,8 +29,8 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | Inflect Micro v2 | `inflect_v2` | `tts` | [Inflect v2](#inflect-v2) |
 | Irodori-TTS | `irodori_tts` | `tts`, `vdes` | [Irodori-TTS](#irodori-tts) |
 | Irodori-TTS v5 | `irodori_tts_v5` | `tts`, `clon`, `vdes` | [Irodori-TTS v5](models/irodori_tts_v5.md) |
-| Kitten TTS 2 | `kitten_tts2` | `tts`, `clon` | [Kitten TTS 2](models/kitten_tts2.md) |
 | kale-tts-1 (tiny, nano) | `kale_tts` | `tts` | [kale-tts-1](models/kale_tts.md) |
+| Kitten TTS 2 | `kitten_tts2` | `tts`, `clon` | [Kitten TTS 2](models/kitten_tts2.md) |
 | KittenTTS Mini 0.8 / TTS2 Mini | `kitten_tts` | `tts` | [KittenTTS](models/kitten_tts.md) |
 | Kokoro 82M | `kokoro_tts` | `tts` | [Kokoro 82M](models/kokoro_tts.md) |
 | KugelAudio-0-Open | `kugelaudio` | `tts` | [KugelAudio](models/kugelaudio.md) |
@@ -39,23 +41,26 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | M5-TTS 50M VoiceClone / CustomVoice | `m5_tts` | `tts`, `clon` | [M5-TTS](models/m5_tts.md) |
 | MagpieTTS | `magpie_tts` | `tts` | [MagpieTTS](#magpietts), [full guide](models/magpie_tts.md) |
 | Maya1 | `maya1` | `tts`, `vdes` | [Maya1](models/maya1.md) |
-| MiniMax-H3 | `minimax_h3` | `gen` dialogue audio | [MiniMax-H3](models/minimax_h3.md) |
+| mesm-tts (Heart v2f/v2f_lite/v2g + 9 Phonon voices) | `mesm_tts` | `tts` | [mesm-tts](models/mesm_tts.md) |
 | Ming 3.0 Audio Tiny | `ming3_audio` | `tts`, `clon`, `s2s` | [Ming Audio](models/ming3_audio.md) |
 | Ming 3.0 TTS 0.5B | `ming3_tts` | `tts`, `clon`, `vdes` | [Ming TTS](models/ming3_tts.md) |
+| MiniMax-H3 | `minimax_h3` | `gen` dialogue audio | [MiniMax-H3](models/minimax_h3.md) |
 | MioTTS | `miotts` | `tts`, `clon` | [MioTTS](models/miotts.md) |
 | MiraTTS | `mira_tts` | `tts`, `clon` | [MiraTTS](models/mira_tts.md) |
+| MOSS-TTSD | `moss_ttsd` | `tts`, `clon` | [MOSS-TTSD](models/moss_ttsd.md) |
 | MOSS-TTS-Local | `moss_tts_local` | `tts`, `clon` | [MOSS-TTS-Local](#moss-tts-local) |
 | MOSS-TTS-Nano | `moss_tts_nano` | `tts`, `clon` | [MOSS-TTS-Nano](#moss-tts-nano) |
 | MOSS-TTS-v1.5 | `moss_tts_v15` | `tts`, `clon` | [MOSS-TTS-v1.5](models/moss_tts_v15.md) |
-| MOSS-TTSD | `moss_ttsd` | `tts`, `clon` | [MOSS-TTSD](models/moss_ttsd.md) |
 | MOSS-VoiceGenerator | `moss_voicegen` | `vdes` | [MOSS-VoiceGenerator](models/moss_voicegen.md) |
 | NeuTTS | `neutts` | `tts` | [NeuTTS](#neutts) |
+| NeuTTS Mini 1 | `neutts_mini` | `tts`, `clon` | [NeuTTS Mini 1](models/neutts_mini.md) |
 | OmniVoice | `omnivoice` | `tts`, `clon`, `vdes` | [OmniVoice](#omnivoice), [full guide](models/omnivoice.md) |
 | OuteTTS | `outetts` | `tts`, `clon` | [OuteTTS](#outetts) |
 | Piper TTS | `piper_tts` | `tts` | [Piper TTS](models/piper_tts.md) |
 | Plapre 3 | `plapre` | `tts`, `clon` | [Plapre 3](models/plapre.md) |
 | PocketTTS | `pocket_tts` | `tts`, `clon` | [PocketTTS](#pockettts) |
 | PocketTTS Small | `pocket_tts_small` | `tts`, `clon` | [PocketTTS Small](models/pocket_tts_small.md) |
+| Pokka Mini | `pokka_tts` | `tts` | [Pokka](models/pokka_tts.md) |
 | Qwen3 TTS | `qwen3_tts` | `tts`, `clon`, `vdes` | [Qwen3 TTS](#qwen3-tts) |
 | Reverb-TTS | `reverb` | `tts`, `clon` | [Reverb-TTS](models/reverb.md) |
 | sanoTTS voice family | `sanotts` | `tts` | [sanoTTS](#sanotts) |
@@ -70,10 +75,12 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | VoxCPM2 | `voxcpm2` | `tts`, `clon`, `vdes` | [VoxCPM2](#voxcpm2) |
 | VoxMel | `voxmel_tts` | `tts`, `clon` | [VoxMel](models/voxmel_tts.md) |
 | Voxtral 4B TTS | `voxtral_tts` | `tts` | [Voxtral TTS](models/voxtral_tts.md) |
+| VoXtream3 (experimental) | `voxtream3` | `tts`, `clon` | [VoXtream3](community_models/voxtream3.md) |
 | XTTS v2 | `xtts_v2` | `tts` | [XTTS v2](community_models/xtts_v2.md) |
 | ZipVoice-Distill | `zipvoice` | `tts`, `clon` | [ZipVoice](models/zipvoice.md) |
 | ZONOS2 | `zonos2` | `tts`, `clon` | [ZONOS2](models/zonos2.md) |
 | ZONOS3-Mini | `zonos3` | `tts`, `clon` | [ZONOS3-Mini](models/zonos3.md) |
+| ZONOS3-Small | `zonos3_small` | `tts`, `clon`, `asr` | [ZONOS3-Small](models/zonos3_small.md) |
 
 This page covers speech TTS-style families. MiniMax-H3 appears here for prompt-driven dialogue audio, but it uses the generation route (`--task gen`) rather than the normal speech route (`--task tts`). Detailed route manuals live under `docs/models/` or `docs/models/` when a model needs more space.
 
@@ -244,7 +251,7 @@ audiocpp_cli --task tts --family chatterbox_turbo --model models/Chatterbox-Turb
 |---|---|---:|---|
 | `--temperature` | float | `0.8` | T3 sampling temperature. |
 | `--top-p` | float | `0.95` | T3 nucleus sampling limit. |
-| `top_k` (session option) | integer | `1000` | T3 top-k sampling limit. |
+| `--request-option top_k` | integer | `1000` | T3 top-k sampling limit. |
 | `--repetition-penalty` | float | `1.2` | T3 repetition penalty. |
 | `--max-tokens` | integer | `1000` | Maximum generated T3 tokens. |
 
@@ -763,15 +770,15 @@ audiocpp_cli --task tts --family pocket_tts \
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
 | `frames_after_eos` | integer >= -1 | `-1` | Extra frames after EOS; -1 uses the model-derived value. |
-| `max_frames` | integer >= 0 | `0` | Maximum generated audio frames; zero estimates the cap from text length. Captured from the first request during session preparation. Legacy `max_steps` remains accepted. |
+| `max_frames` | integer >= 0 | `0` | Maximum generated audio frames; zero estimates the cap from text length. Legacy `max_steps` remains accepted. |
 | `text_chunk_tokens` | integer >= 1 | `50` | Tokenizer tokens per text chunk, not generated tokens. Legacy `max_tokens` retains this input-token meaning. |
-| `temperature` | float | model default | Positive flow noise temperature; defaults to the model configuration. Captured from the first request during session preparation. |
-| `seed` | integer >= 0 | random | Noise seed; omitted chooses a random seed. Captured from the first request during session preparation. |
-| `noise_clamp` | float | `-1` | Noise clamp; a negative value disables clamping. Captured from the first request during session preparation. |
-| `eos_threshold` | float | `-4` | EOS detection threshold. Captured from the first request during session preparation. |
-| `noise_file` | path | not set | Precomputed noise schedule file. Captured from the first request during session preparation. |
-| `voice_embedding_file` | path | not set | Precomputed voice-state embedding file. Captured from the first request during session preparation. Legacy `voice_embedding_path` remains accepted. |
-| `truncate_clone_audio` | bool | `false` | Truncate voice clone audio. Captured from the first request during session preparation. |
+| `temperature` | float | model default | Positive flow noise temperature; defaults to the model configuration. |
+| `seed` | integer >= 0 | random | Noise seed; omitted chooses a random seed. |
+| `noise_clamp` | float | `-1` | Noise clamp; a negative value disables clamping. |
+| `eos_threshold` | float | `-4` | EOS detection threshold. |
+| `noise_file` | path | not set | Precomputed noise schedule file. |
+| `voice_embedding_file` | path | not set | Precomputed voice-state embedding file. Legacy `voice_embedding_path` remains accepted. |
+| `truncate_clone_audio` | bool | `false` | Truncate voice clone audio. |
 | `text_chunk_size` | integer | not set | Optional per-request character chunk size; otherwise use sentence/token budgeting. |
 | `export_voice_state_file` | path | not set | Export the prepared voice state during session preparation. Legacy `export_voice_state_path` remains accepted. |
 
@@ -810,9 +817,18 @@ remains accepted with clone audio but does not affect voice encoding.
 | `pocket_tts.language` | text | `english` | Model language selection. |
 
 The legacy load name `language` and session name `offline_graph_capacity_mode`
-remain accepted. Use only one name for each control. Preparation-only request
-controls are captured when `prepare()` is called. With CLI `--requests`, they
-come from the first request and are retained for later requests in that batch.
+remain accepted. Use only one name for each control.
+
+With `--request-sequence`, the first request sets the default voice and generation
+options. Later requests can override them for one clip. The CLI prepares each
+request separately from the first `seed=-1` onward, so specify a voice on each
+of those requests. An explicit `text_chunk_tokens` replaces a prepared character
+budget. If both options appear on the same request, `text_chunk_size` wins.
+A new voice replaces the prepared voice. Switching from a preset to reference
+audio does not mix both. A new reference inherits `truncate_clone_audio`
+unless the request explicitly overrides it.
+A new seed clears the prepared noise schedule unless the request supplies a
+`noise_file`. Voice state export still runs only during preparation.
 
 ## Qwen3 TTS
 
@@ -901,6 +917,11 @@ audiocpp_cli --task tts --family supertonic --model /path/to/supertonic-3 --back
 
 The legacy request name `speaking_rate` remains accepted for `speed`. Use only
 one name for each request control.
+
+On the CPU backend the ConvNeXt GELUs use the vectorized erf
+(`ggml_gelu_erf_approx`) instead of the scalar `erff` loop; other backends keep
+exact erf. Both are within about one ulp of the true erf, but the last bits
+differ, so CPU output is not byte-identical to the scalar path.
 
 ### Q8_0 Package
 
@@ -1093,6 +1114,10 @@ audiocpp_cli --task tts --family voxcpm1 --model models/VoxCPM1-GGUF/voxcpm-0.5b
 | `--voice-ref` | WAV path | not set | Reference speaker audio. |
 | `--reference-text` | text | empty string | Transcript for the reference audio (clone prompting). |
 | `--mode` | `offline`, `streaming` | `offline` | Full-output or streaming run mode; streaming requires `retry_badcase=false`. |
+| `--session-option voxcpm1.vae_tile_frames=128` | integer >= 0 | `0` | Tile offline waveform decoding with automatic left context. Zero disables tiling. Incremental streaming uses its own convolution history. |
+| `--session-option voxcpm1.vae_tile_overlap_frames=32` | integer >= 0 | `automatic` | Left context for causal decoding. In latent frames. Requires the corresponding tile size. Omit to use the minimum safe context. |
+| `--session-option voxcpm1.vae_encode_tile_frames=32` | integer >= 0 | `0` | Retained latent frames per reference or prompt encoder tile. **Keep `0` to reproduce untiled results.** Smaller tiles can reduce encoder memory but repeat more computation. Rounding differences in the encoded voice can change the generated speech and its duration even with the same seed. |
+| `--session-option voxcpm1.vae_encode_tile_overlap_frames=32` | integer >= 0 | `automatic` | Left context for each encoder tile. In latent frames. Requires the corresponding tile size. Omit to use the minimum safe context. |
 | `--session-option voxcpm1.mem_saver=true\|false` | bool | `false` | Use tighter graph workspaces and release MiniCPM/AudioVAE request graphs after completion to reduce resident VRAM. |
 | `--session-option voxcpm1.prompt_cache_slots=<n>` | integer | `1` | Prompt and prompt-audio embedding cache slots. Set to `0` to disable prompt caching. |
 | `--max-tokens` | integer | `4096` | Maximum generated AR tokens. |
@@ -1197,7 +1222,10 @@ combinations in a session.
 | `voxcpm2.audiovae_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | not set | AudioVAE weight storage; defaults independently to native, not the shared weight_type. |
 | `voxcpm2.prompt_cache_slots` | integer >= 0 | `1` | Cached encoded prompt slots; zero disables reuse. |
 | `voxcpm2.mem_saver` | bool | `true` | Release staged runtime graphs. |
-| `voxcpm2.audiovae_tile_frames` | integer >= 0 | `0` | Opt-in causal AudioVAE tiling; zero preserves full decoding. Set 128 to reduce decoder memory, at the cost of repeated context computation that can slow CPU decoding. |
+| `voxcpm2.vae_tile_frames` | integer >= 0 | `0` | Decode in latent-frame tiles with automatic left context. Try `128` to reduce peak decoder memory. Zero disables tiling. The previous name `voxcpm2.audiovae_tile_frames` is also accepted. |
+| `voxcpm2.vae_tile_overlap_frames` | integer >= 0 | `automatic` | Left context for causal decoding. In latent frames. Requires the corresponding tile size. Omit to use the minimum safe context. |
+| `voxcpm2.vae_encode_tile_frames` | integer >= 0 | `0` | Retained latent frames per reference or prompt encoder tile. **Keep `0` to reproduce untiled results.** Smaller tiles can reduce encoder memory but repeat more computation. Rounding differences in the encoded voice can change the generated speech and its duration even with the same seed. |
+| `voxcpm2.vae_encode_tile_overlap_frames` | integer >= 0 | `automatic` | Left context for each encoder tile. In latent frames. Requires the corresponding tile size. Omit to use the minimum safe context. |
 | `voxcpm2.perf_mode` | `off`, `cuda_perf` | `off` | `cuda_perf` packs QKV and gate/up projections using their existing weight dtype. May change numerical results and generated audio; `off` preserves standard execution. |
 | `voxcpm2.lora` | directory or checkpoint file | not set | Native LoRA weights with adjacent `lora_config.json`; merged at session creation without changing the AudioVAE. |
 | `voxcpm2.lora_scale` | finite float | `1` | Multiplier for the adapter's configured alpha/r scaling. |

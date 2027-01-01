@@ -206,6 +206,22 @@ public:
         return value;
     }
 
+    // Repacked weights can use the same native storage policy as direct loads.
+    assets::TensorStorageType backend_safe_loaded_storage_type(
+        const assets::TensorSource & source,
+        std::string_view tensor_name,
+        assets::TensorStorageType storage_type) const {
+        if (storage_type != assets::TensorStorageType::Native) {
+            return storage_type;
+        }
+        const auto native_type = assets::tensor_storage_type_for_dtype(source.require_metadata(tensor_name).dtype);
+        if ((backend_type_ == BackendType::Vulkan || backend_type_ == BackendType::Metal) &&
+            native_type == assets::TensorStorageType::BF16) {
+            return assets::TensorStorageType::F16;
+        }
+        return native_type;
+    }
+
     TensorValue make_from_f32(
         const TensorShape & shape,
         assets::TensorStorageType storage_type,
@@ -219,6 +235,22 @@ public:
         return value;
     }
 
+    // Pass only whole matmul weights. Shared embeddings, views and weights
+    // read back by the host must retain their ordinary layout.
+    using MatmulWeights = std::vector<ggml_tensor *>;
+
+    void upload(const MatmulWeights & weights) {
+        if (backend_type_ != BackendType::Cpu || buffer_type_ || weights.empty()) return upload();
+        using Allocate = ggml_backend_buffer_t (*)(ggml_backend_t, ggml_context *, ggml_tensor * const *, size_t);
+        auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_));
+        auto allocate = reinterpret_cast<Allocate>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_alloc_matmul_weights"));
+        if (!allocate) return upload();
+        if (uploaded()) throw std::runtime_error(name_ + " weights were already uploaded");
+        buffer_ = allocate(backend_, ctx_.get(), weights.data(), weights.size());
+        upload_pending();
+    }
+
     void upload() {
         if (buffer_ != nullptr) {
             throw std::runtime_error(name_ + " weights were already uploaded");
@@ -226,6 +258,29 @@ public:
         buffer_ = buffer_type_ != nullptr
             ? ggml_backend_alloc_ctx_tensors_from_buft(ctx_.get(), buffer_type_)
             : ggml_backend_alloc_ctx_tensors(ctx_.get(), backend_);
+        upload_pending();
+    }
+
+    // Retained recipes borrow TensorSource objects, which must outlive this store.
+    // Release graph plans/captures and dependent views before releasing weights.
+    bool uploaded() const noexcept { return buffer_ != nullptr; }
+
+    void release_buffer() {
+        if (retention_ != UploadRetention::Retain)
+            throw std::logic_error(name_ + " buffer release requires retained upload recipes");
+        ggml_backend_synchronize(backend_);
+        for (auto * tensor = ggml_get_first_tensor(ctx_.get()); tensor;
+             tensor = ggml_get_next_tensor(ctx_.get(), tensor)) {
+            tensor->data = nullptr;
+            tensor->buffer = nullptr;
+            tensor->extra = nullptr;
+        }
+        if (buffer_) ggml_backend_buffer_free(buffer_);
+        buffer_ = nullptr;
+    }
+
+private:
+    void upload_pending() {
         if (buffer_ == nullptr) {
             throw std::runtime_error("failed to allocate " + name_ + " backend weight buffer");
         }
@@ -265,7 +320,14 @@ public:
             engine::core::add_uploaded_weight_bytes(ggml_nbytes(upload.tensor));
             engine::core::emit_weight_upload_progress(name_);
             // cancel and progress for app embedding // wangqi modified 2026-12-18
-            engine::runtime::RunControl::add_uploaded_bytes(ggml_nbytes(upload.tensor));
+            try {
+                engine::runtime::RunControl::add_uploaded_bytes(ggml_nbytes(upload.tensor));
+            } catch (...) {
+                // A cancel stops a staged re-upload half way: drop the buffer, or uploaded() would let the next
+                // run of this session use partly written weights // wangqi modified 2027-01-01
+                if (retention_ == UploadRetention::Retain) release_buffer();
+                throw;
+            }
         }
         if (retention_ == UploadRetention::Discard) {
             pending_.clear();
@@ -273,25 +335,6 @@ public:
         }
     }
 
-    // Retained recipes borrow TensorSource objects, which must outlive this store.
-    // Release graph plans/captures and dependent views before releasing weights.
-    bool uploaded() const noexcept { return buffer_ != nullptr; }
-
-    void release_buffer() {
-        if (retention_ != UploadRetention::Retain)
-            throw std::logic_error(name_ + " buffer release requires retained upload recipes");
-        ggml_backend_synchronize(backend_);
-        for (auto * tensor = ggml_get_first_tensor(ctx_.get()); tensor;
-             tensor = ggml_get_next_tensor(ctx_.get(), tensor)) {
-            tensor->data = nullptr;
-            tensor->buffer = nullptr;
-            tensor->extra = nullptr;
-        }
-        if (buffer_) ggml_backend_buffer_free(buffer_);
-        buffer_ = nullptr;
-    }
-
-private:
     struct GgmlContextDeleter {
         void operator()(ggml_context * ctx) const noexcept {
             if (ctx != nullptr) {
@@ -368,21 +411,6 @@ private:
             return assets::TensorStorageType::F32;
         }
         return resolved_type;
-    }
-
-    assets::TensorStorageType backend_safe_loaded_storage_type(
-        const assets::TensorSource & source,
-        std::string_view tensor_name,
-        assets::TensorStorageType storage_type) const {
-        if (storage_type != assets::TensorStorageType::Native) {
-            return storage_type;
-        }
-        const auto native_type = assets::tensor_storage_type_for_dtype(source.require_metadata(tensor_name).dtype);
-        if ((backend_type_ == BackendType::Vulkan || backend_type_ == BackendType::Metal) &&
-            native_type == assets::TensorStorageType::BF16) {
-            return assets::TensorStorageType::F16;
-        }
-        return native_type;
     }
 
     ggml_type type_for_storable_derived_tensor(

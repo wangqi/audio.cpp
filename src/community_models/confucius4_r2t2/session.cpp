@@ -229,7 +229,7 @@ R2T2ASRRequest R2T2ASRSession::make_request(const runtime::TaskRequest & request
     if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
         out.generation.max_new_tokens = *value;
         if (out.generation.max_new_tokens <= 0) {
-            throw std::runtime_error("R2T2 ASR max_tokens must be positive");
+            throw runtime::InvalidRequestError("R2T2 ASR max_tokens must be positive");
         }
     }
     out.language = request_language(*assets_, request);
@@ -254,6 +254,7 @@ R2T2ASRResult R2T2ASRSession::run_single(const R2T2ASRRequest & request) {
 }
 
 runtime::TaskResult R2T2ASRSession::run(const runtime::TaskRequest & request) {
+    const auto wall_start = std::chrono::steady_clock::now();
     require_prepared("R2T2 ASR run()");
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("R2T2 ASR run() requires an offline session");
@@ -299,6 +300,7 @@ runtime::TaskResult R2T2ASRSession::run(const runtime::TaskRequest & request) {
         merged.text_output = runtime::Transcript{"", ""};
     }
     merged.text_output->text = text.str();
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
     return merged;
 }
 

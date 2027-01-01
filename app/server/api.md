@@ -239,7 +239,8 @@ Schema: [SpeechRequest](#schema-speechrequest). Body required: yes.
 | `voice` | string or null | No | Configured preset, shared voice library name or native voice ID. Empty/null means omitted. |
 | `voice_ref` | [SpeechVoiceReference](#schema-speechvoicereference) | No | Server-local WAV path, a typed path object, or inline Base64 WAV (including a data:audio/wav;base64 URI). The decoded inline reference limit is 5 MiB. The speech endpoint rejects explicit null; omit the field instead. |
 | `reference_text` | string | No | Matching transcript for reference audio, if accepted by the model. |
-| `language` | string | No |  |
+| `language` | string | No | Language code passed to the model. Takes precedence over lang_code whenever present, even if empty or non-string. Without either field, the model's existing default behavior is preserved. |
+| `lang_code` | string | No | Compatibility alias for language, used only when language is absent. Non-string values are ignored. |
 | `options` | [Options](#schema-options) | No | Model-specific option names and values. Acceptance, ranges and defaults belong to the selected model. Explicit request keys override configured defaults; do not send conflicting aliases. |
 | `instruct` | string | No | Forwarded as option instruct. Cannot be combined with instructions. |
 | `instructions` | string | No | Forwarded as option instruction. Cannot be combined with instruct. |
@@ -248,7 +249,7 @@ Schema: [SpeechRequest](#schema-speechrequest). Body required: yes.
 | `seed` | [Seed](#schema-seed) | No | Deterministic seed; -1 selects a fresh random seed. Use a decimal string for the full uint64 range to avoid JSON floating-point precision loss. |
 | `stream` | boolean | No | True enters streaming. Requires a streaming model. Default: `false`. |
 | `stream_format` | string | No | Presence enters streaming; supported values are sse and audio. Default inside the streaming handler is sse. Values: `["sse", "audio"]`. |
-| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
+| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV; pcm returns raw 16-bit little-endian PCM without a header, with the rate in `X-Audio-Sample-Rate`. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
 | `busy_timeout_ms` | integer | No | Minimum: `0`. |
 | `temperature` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |
 | `top_k` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |
@@ -750,7 +751,7 @@ On Linux, use the input arguments `-f alsa -i default` instead of
 the microphone input arguments with `-i /path/to/input.wav` and keep the PCM
 output options and curl pipe unchanged.
 
-`-T -` is what makes this live, and it is not interchangeable with `--data-binary @-`: the latter drains stdin to completion before opening the connection, which turns a live capture back into a file upload and defeats the endpoint. `-H 'Expect:'` suppresses curl's `Expect: 100-continue`, which the server does not answer — without it curl waits out its one-second continue timeout before sending any audio. (`-T .` reads stdin non-blocking; measured against this endpoint it behaves the same, so either works.)
+`-T -` is what makes this live, and it is not interchangeable with `--data-binary @-`: the latter drains stdin to completion before opening the connection, which turns a live capture back into a file upload and defeats the endpoint. `-H 'Expect:'` skips the optional `100-continue` handshake so curl can send audio immediately. With `Expect: 100-continue` on HTTP/1.1, the server sends an interim response before waiting for audio. A handler can reject the request from its headers alone. (`-T .` reads stdin non-blocking; measured against this endpoint it behaves the same, so either works.)
 
 A headerless stream carries no format, so the parameters above are a contract the server cannot verify — sending 48 kHz audio while declaring 16 kHz produces a confident, wrong transcript rather than an error.
 
@@ -1113,12 +1114,13 @@ fails to load, a request the model turns away when it runs (HTTP 400 without
 `/v1/audio/speech`. A client knows the run succeeded when it gets
 `task.stream.done`.
 
-An SSE client that disconnects stops the run within the next event or two; a
-JSON client that disconnects leaves its run to finish. An SSE client that stops
+An SSE client that disconnects stops the run within the next event or two. A JSON
+client does so only with `cancel_on_disconnect` on in the server config; it is off unless
+the UI was asked for. An SSE client that stops
 reading keeps the model busy until it reads or disconnects, as on streamed `/v1/audio/speech` and
-`/v1/audio/transcriptions`; `live_ingest.send_timeout_ms` applies only to the
-live routes. The SSE response carries `X-Accel-Buffering: no`; a proxy in front
-of the server must not buffer it.
+`/v1/audio/transcriptions`, unless
+[`stream_send_timeout_ms`](README.md#stalled-streaming-clients) is set. The SSE response
+carries `X-Accel-Buffering: no`; a proxy in front of the server must not buffer it.
 
 ### Request: `application/json`
 
@@ -2152,7 +2154,8 @@ Type: object.
 | `voice` | string or null | No | Configured preset, shared voice library name or native voice ID. Empty/null means omitted. |
 | `voice_ref` | [SpeechVoiceReference](#schema-speechvoicereference) | No | Server-local WAV path, a typed path object, or inline Base64 WAV (including a data:audio/wav;base64 URI). The decoded inline reference limit is 5 MiB. The speech endpoint rejects explicit null; omit the field instead. |
 | `reference_text` | string | No | Matching transcript for reference audio, if accepted by the model. |
-| `language` | string | No |  |
+| `language` | string | No | Language code passed to the model. Takes precedence over lang_code whenever present, even if empty or non-string. Without either field, the model's existing default behavior is preserved. |
+| `lang_code` | string | No | Compatibility alias for language, used only when language is absent. Non-string values are ignored. |
 | `options` | [Options](#schema-options) | No | Model-specific option names and values. Acceptance, ranges and defaults belong to the selected model. Explicit request keys override configured defaults; do not send conflicting aliases. |
 | `instruct` | string | No | Forwarded as option instruct. Cannot be combined with instructions. |
 | `instructions` | string | No | Forwarded as option instruction. Cannot be combined with instruct. |
@@ -2161,7 +2164,7 @@ Type: object.
 | `seed` | [Seed](#schema-seed) | No | Deterministic seed; -1 selects a fresh random seed. Use a decimal string for the full uint64 range to avoid JSON floating-point precision loss. |
 | `stream` | boolean | No | True enters streaming. Requires a streaming model. Default: `false`. |
 | `stream_format` | string | No | Presence enters streaming; supported values are sse and audio. Default inside the streaming handler is sse. Values: `["sse", "audio"]`. |
-| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
+| `response_format` | string | No | Offline default wav; json/b64_json return Base64 WAV; pcm returns raw 16-bit little-endian PCM without a header, with the rate in `X-Audio-Sample-Rate`. Streaming requires pcm. Other offline strings currently fall through to WAV; mp3 requires the optional encoder frontend. |
 | `busy_timeout_ms` | integer | No | Minimum: `0`. |
 | `temperature` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |
 | `top_k` | [OptionValue](#schema-optionvalue) | No | JSON value converted to an option string: strings stay unchanged; numbers/booleans use their textual form; objects, arrays and null are JSON-serialized. Model validation determines whether that string is accepted. Null top-level shortcut fields are omitted instead. |

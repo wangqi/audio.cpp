@@ -97,8 +97,9 @@ The output is 24 kHz mono.
 
 A `+` right before a vowel in the input sets the stress of that word and wins over the dictionaries and the models
 (as in RUAccent and Silero): `Я открыл гитх+аб.` and `Я открыл г+итхаб.` read with the stress where the `+` is.
-`ё` written in the text is kept. A Latin word is read by `english.dict` (letter and stress rules learned from CMUdict):
-write it in Cyrillic with a `+` to change its reading.
+`ё` written in the text is kept. The text is composed to NFC first, so `й` and `ё` written as a letter and a combining
+mark, as in macOS file names, read as one letter. A Latin word is read by `english.dict` (letter and stress rules
+learned from CMUdict): write it in Cyrillic with a `+` to change its reading.
 
 With `--log`, the session prints what the text stage made of every sentence: `gigaedge_tts.normalized` (numbers and
 abbreviations read out), `gigaedge_tts.stressed` (`+` before the stressed vowels), `gigaedge_tts.marked` (the input of
@@ -153,7 +154,7 @@ SDK's own WAVs, 12 phrases × 2 voices, same length, correlation ≥ 0.999998, l
 ### What is fast now
 
 The flow, the decoder and the text-side convolutions (FFN of the text encoders, duration and pause predictors) run
-through `conv1d_direct` (`src/framework/modules/optimizations/conv1d_direct.cpp`), a ggml custom op: tiles of
+through `conv1d_direct` (`src/framework/modules/conv1d_direct.cpp`), a ggml custom op: tiles of
 8 output channels × 48 output samples are accumulated in registers (AVX-512: 24 zmm accumulators; AVX2: 4 × 3 ymm per
 pass); the input of a tile is gathered once with the streaming state, the zero padding and the leaky ReLU before the
 convolution already applied; bias, the leaky ReLU after it and the residual add are applied when the tile is stored.

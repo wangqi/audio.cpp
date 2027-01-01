@@ -1,11 +1,12 @@
 #pragma once
 
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/community_models/parakeet_tdt/assets.h"
 #include "engine/community_models/parakeet_tdt/encoder.h"
 #include "engine/community_models/parakeet_tdt/weights.h"
-#include "engine/community_models/parakeet_tdt/hotwords.h"
+#include "engine/framework/decoders/hotword_decoder.h"
 
 #include <cstdint>
 #include <array>
@@ -21,12 +22,19 @@ enum class ParakeetWordEnd {
     TokenDuration,
 };
 
+// The values of the word_end_strategy request option.
+inline ParakeetWordEnd parse_word_end_strategy(const std::string & value) {
+    if (value == "next_word") return ParakeetWordEnd::NextWord;
+    if (value == "last_token") return ParakeetWordEnd::TokenDuration;
+    throw runtime::InvalidRequestError("Parakeet TDT word_end_strategy must be next_word or last_token");
+}
+
 struct ParakeetDecodeOptions {
     int64_t max_tokens = 0;
     bool keep_language_tags = false;
     int64_t audio_end_sample = -1;
     ParakeetWordEnd word_end = ParakeetWordEnd::NextWord;
-    std::shared_ptr<const PhononHotwordAutomaton> hotwords;
+    std::shared_ptr<const decoders::HotwordBias> hotwords;
 };
 
 struct ParakeetDecodedText {
@@ -77,6 +85,7 @@ private:
     std::shared_ptr<const ParakeetWeights> weights_;
     engine::core::ExecutionContext * execution_context_ = nullptr;
     size_t graph_arena_bytes_ = 0;
+    std::vector<uint8_t> trailing_punctuation_;
     std::array<int64_t, 2> state_widths_{};
     std::unique_ptr<StepGraph> step_graph_;
     std::unique_ptr<JointGraph> joint_graph_;
@@ -89,7 +98,7 @@ private:
     int32_t pending_input_token_ = 0;
     bool predictor_cache_valid_ = false;
     bool state_initialized_ = false;
-    std::shared_ptr<const PhononHotwordAutomaton> hotwords_;
+    std::shared_ptr<const decoders::HotwordBias> hotwords_;
     int32_t hotword_state_ = 0;
     int32_t select_token();
 

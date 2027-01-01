@@ -82,7 +82,12 @@ codecs::FishDacCodes join_codes(const std::vector<Drama3Take> & takes) {
 
 Drama3Session::Drama3Session(runtime::TaskSpec task, const runtime::SessionOptions & options,
                              std::shared_ptr<const Drama3Assets> assets)
-    : runtime::RuntimeSessionBase(options), task_(task), assets_(std::move(assets)) {
+    : runtime::RuntimeSessionBase(options), task_(task),
+      duration_limit_sec_(runtime::parse_int_option(options.options, {"fish_drama3.duration_limit_sec"}).value_or(12000)),
+      assets_(std::move(assets)) {
+    if (duration_limit_sec_ <= 0) {
+        throw runtime::InvalidRequestError("fish_drama3.duration_limit_sec must be positive");
+    }
     if (!assets_ || (task.task != runtime::VoiceTaskKind::Tts && task.task != runtime::VoiceTaskKind::VoiceCloning)) {
         throw std::runtime_error("Fish Drama 3 supports TTS and voice cloning");
     }
@@ -150,7 +155,11 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
             postprocess.postprocess_output = runtime::parse_bool_option(*value, "postprocess_output");
         }
         if (const auto value = runtime::parse_positive_finite_float_option(effective.options, {"duration_sec"})) {
-            if (streaming) throw std::runtime_error("Drama 3 duration_sec requires offline mode");
+            if (streaming) throw runtime::InvalidRequestError("Drama 3 duration_sec requires offline mode");
+            if (static_cast<double>(*value) > duration_limit_sec_) {
+                throw runtime::InvalidRequestError("Drama 3 duration_sec must not exceed " +
+                                                   std::to_string(duration_limit_sec_) + " seconds");
+            }
             postprocess.duration_seconds = *value;
         }
     } catch (const std::runtime_error & error) {
@@ -230,6 +239,7 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
     runtime::TaskResult result;
     runtime::AudioBuffer merged;
     std::vector<Drama3Take> generated_takes;
+    std::string active_speaker;
     const auto started = std::chrono::steady_clock::now();
     bool limited = false;
     for (size_t index = 0; index < chunks.size(); ++index) {
@@ -243,12 +253,12 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
                 stream_event_sink()(event);
             };
         }
-        const auto & text = chunks[index].text_input->text;
+        auto text = drama3_chunk_text(chunks[index].text_input->text, active_speaker);
         auto generated = generator_->generate(text, references, history, chunk_sampling, streaming, callback, index > 0, generated_takes, skip_empty_chunks);
         if (generated.codes.frames == 0) continue;
         runtime::append_audio_buffer(merged, generated.audio);
         limited = limited || generated.reached_limit;
-        generated_takes.push_back({text, std::move(generated.codes)});
+        generated_takes.push_back({std::move(text), std::move(generated.codes)});
     }
     if (generated_takes.empty()) {
         throw std::runtime_error("Drama 3 produced no audio: all text chunks were empty");

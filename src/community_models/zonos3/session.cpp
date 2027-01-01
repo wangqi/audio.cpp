@@ -2,13 +2,13 @@
 #include "engine/framework/runtime/moe_options.h"
 #include "engine/community_models/zonos3/session.h"
 
-#include "engine/community_models/zonos3/codec_decoder.h"
 #include "engine/community_models/zonos3/generator.h"
-#include "engine/community_models/zonos3/npy.h"
 #include "engine/community_models/zonos3/prompt.h"
 #include "engine/community_models/zonos3/reference_encoder.h"
+#include "engine/community_models/zonos3/shared/codec_decoder.h"
+#include "engine/community_models/zonos3/shared/npy.h"
+#include "engine/community_models/zonos3/shared/textnorm.h"
 #include "engine/community_models/zonos3/speaker_encoder.h"
-#include "engine/community_models/zonos3/textnorm.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/trace.h"
@@ -253,7 +253,7 @@ runtime::TaskResult Zonos3Session::synthesize(const runtime::TaskRequest & reque
                 "zonos3 has no style controls; use the loudness, fmax and speaking_rate_bps request options");
         }
     }
-    const std::string language = zonos3_language(runtime::find_option(options, {"language"}).value_or("en_us"));
+    const std::string language = zonos3_mini_language(runtime::find_option(options, {"language"}).value_or("en_us"));
     const bool normalize = bool_option(options, "text_normalization", true);
     Zonos3SamplingOptions sampling;
     sampling.temperature = float_option(options, "temperature", 0.75f, 0.0f);

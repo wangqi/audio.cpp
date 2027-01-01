@@ -1,4 +1,5 @@
 #include "engine/framework/codecs/semantic_dac_vae_runtime.h"
+#include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
@@ -15,6 +16,7 @@
 
 namespace engine::codecs {
 namespace {
+namespace binding = modules::binding;
 struct ResidualUnitWeights {
   modules::Snake1dWeights snake0;
   modules::Conv1dWeights conv0;
@@ -69,101 +71,9 @@ std::vector<float> squeeze_channel_alpha(const assets::TensorSource &source,
   return values;
 }
 
-std::vector<float> squeeze_weight_g(const std::vector<float> &values,
-                                    int64_t channels,
-                                    const std::string &prefix) {
-  if (static_cast<int64_t>(values.size()) != channels) {
-    throw std::runtime_error("Semantic DACVAE weight_g shape mismatch: " +
-                             prefix);
-  }
-  return values;
-}
-
-std::vector<float> fold_weight_norm_dim0(const std::vector<float> &weight_v,
-                                         const std::vector<float> &weight_g,
-                                         const std::vector<int64_t> &shape,
-                                         const std::string &prefix) {
-  if (shape.empty()) {
-    throw std::runtime_error("Semantic DACVAE weight norm shape is empty: " +
-                             prefix);
-  }
-  int64_t inner = 1;
-  for (size_t i = 1; i < shape.size(); ++i) {
-    inner *= shape[i];
-  }
-  if (static_cast<int64_t>(weight_v.size()) != shape[0] * inner ||
-      static_cast<int64_t>(weight_g.size()) != shape[0]) {
-    throw std::runtime_error(
-        "Semantic DACVAE weight norm tensor size mismatch: " + prefix);
-  }
-  std::vector<float> out(weight_v.size(), 0.0F);
-  for (int64_t row = 0; row < shape[0]; ++row) {
-    const size_t base = static_cast<size_t>(row * inner);
-    double sum = 0.0;
-    for (int64_t i = 0; i < inner; ++i) {
-      const float value = weight_v[base + static_cast<size_t>(i)];
-      sum += static_cast<double>(value) * static_cast<double>(value);
-    }
-    if (sum == 0.0) {
-      throw std::runtime_error("Semantic DACVAE weight norm row has zero norm: " +
-                               prefix);
-    }
-    const float scale = static_cast<float>(
-        static_cast<double>(weight_g[static_cast<size_t>(row)]) /
-        std::sqrt(sum));
-    for (int64_t i = 0; i < inner; ++i) {
-      out[base + static_cast<size_t>(i)] =
-          weight_v[base + static_cast<size_t>(i)] * scale;
-    }
-  }
-  return out;
-}
-
-modules::Conv1dWeights load_weight_norm_conv1d(
-    core::BackendWeightStore &store, const assets::TensorSource &source,
-    const std::string &prefix, assets::TensorStorageType storage_type,
-    int64_t out_channels, int64_t in_channels, int64_t kernel_size,
-    bool use_bias = true) {
-  modules::Conv1dWeights weights;
-  const auto weight_v = source.require_f32(
-      prefix + ".weight_v", {out_channels, in_channels, kernel_size});
-  const auto weight_g = squeeze_weight_g(
-      source.require_f32(prefix + ".weight_g", {out_channels, 1, 1}),
-      out_channels, prefix);
-  weights.weight = store.make_from_f32(
-      core::TensorShape::from_dims({out_channels, in_channels, kernel_size}),
-      storage_type,
-      fold_weight_norm_dim0(weight_v, weight_g,
-                            {out_channels, in_channels, kernel_size}, prefix));
-  if (use_bias) {
-    weights.bias =
-        store.load_f32_tensor(source, prefix + ".bias", {out_channels});
-  }
-  return weights;
-}
-
-modules::ConvTranspose1dWeights load_weight_norm_conv_transpose1d(
-    core::BackendWeightStore &store, const assets::TensorSource &source,
-    const std::string &prefix, assets::TensorStorageType storage_type,
-    int64_t in_channels, int64_t out_channels, int64_t kernel_size,
-    bool use_bias = true) {
-  modules::ConvTranspose1dWeights weights;
-  const auto weight_v = source.require_f32(
-      prefix + ".weight_v", {in_channels, out_channels, kernel_size});
-  const auto weight_g = squeeze_weight_g(
-      source.require_f32(prefix + ".weight_g", {in_channels, 1, 1}),
-      in_channels, prefix);
-  weights.weight = store.make_from_f32(
-      core::TensorShape::from_dims({in_channels, out_channels, kernel_size}),
-      storage_type,
-      fold_weight_norm_dim0(weight_v, weight_g,
-                            {in_channels, out_channels, kernel_size}, prefix));
-  if (use_bias) {
-    weights.bias =
-        store.load_f32_tensor(source, prefix + ".bias", {out_channels});
-  }
-  return weights;
-}
+// The checkpoint uses [channels, 1, 1] gains and divides in double precision.
+constexpr binding::WeightNormOptions kWeightNorm{
+    binding::WeightNormScale::Double, 0.0, true, true};
 
 modules::Snake1dWeights load_snake(core::BackendWeightStore &store,
                                    const assets::TensorSource &source,
@@ -180,12 +90,12 @@ ResidualUnitWeights load_residual_unit(
   weights.snake0 =
       load_snake(store, source, prefix + ".block.0.alpha", channels);
   weights.conv0 =
-      load_weight_norm_conv1d(store, source, prefix + ".block.1", storage_type,
-                              channels, channels, kernel);
+      binding::weight_norm_conv1d_from_source(
+      store, source, prefix + ".block.1", storage_type, channels, channels, kernel, true, kWeightNorm);
   weights.snake1 =
       load_snake(store, source, prefix + ".block.2.alpha", channels);
-  weights.conv1 = load_weight_norm_conv1d(store, source, prefix + ".block.3",
-                                          storage_type, channels, channels, 1);
+  weights.conv1 = binding::weight_norm_conv1d_from_source(
+      store, source, prefix + ".block.3", storage_type, channels, channels, 1, true, kWeightNorm);
   (void)dilation;
   return weights;
 }
@@ -197,9 +107,9 @@ DecoderBlockWeights load_decoder_block(
   DecoderBlockWeights weights;
   weights.up_snake =
       load_snake(store, source, prefix + ".block.0.alpha", input_dim);
-  weights.up_conv = load_weight_norm_conv_transpose1d(
+  weights.up_conv = binding::weight_norm_conv_transpose1d_from_source(
       store, source, prefix + ".block.1", storage_type, input_dim, output_dim,
-      2 * stride);
+      2 * stride, true, kWeightNorm);
   weights.residual_0 = load_residual_unit(store, source, prefix + ".block.4",
                                           storage_type, output_dim, 7, 1);
   weights.residual_1 = load_residual_unit(store, source, prefix + ".block.5",
@@ -223,17 +133,20 @@ EncoderBlockWeights load_encoder_block(
   weights.down_snake =
       load_snake(store, source, prefix + ".block.3.alpha", input_dim);
   weights.down_conv =
-      load_weight_norm_conv1d(store, source, prefix + ".block.4", storage_type,
-                              output_dim, input_dim, 2 * stride);
+      binding::weight_norm_conv1d_from_source(
+      store, source, prefix + ".block.4", storage_type, output_dim, input_dim, 2 * stride, true, kWeightNorm);
   return weights;
 }
 
 core::TensorValue residual_unit(core::ModuleBuildContext &ctx,
                                 const core::TensorValue &input,
                                 const ResidualUnitWeights &weights,
-                                int64_t channels, int64_t dilation) {
-  auto hidden =
-      modules::Snake1dModule({channels}).build(ctx, input, weights.snake0);
+                                int64_t channels, int64_t dilation,
+                                bool allow_fused_metal) {
+  auto hidden = modules::Snake1dModule({channels})
+                    .build(ctx, input, weights.snake0,
+                           modules::Conv1dLayout::ChannelsFirst,
+                           allow_fused_metal);
   hidden = modules::Conv1dModule({
                                      channels,
                                      channels,
@@ -244,8 +157,10 @@ core::TensorValue residual_unit(core::ModuleBuildContext &ctx,
                                      weights.conv0.bias.has_value(),
                                  })
                .build(ctx, hidden, weights.conv0);
-  hidden =
-      modules::Snake1dModule({channels}).build(ctx, hidden, weights.snake1);
+  hidden = modules::Snake1dModule({channels})
+               .build(ctx, hidden, weights.snake1,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      allow_fused_metal);
   hidden = modules::Conv1dModule({
                                      channels,
                                      channels,
@@ -263,9 +178,11 @@ core::TensorValue decoder_block(core::ModuleBuildContext &ctx,
                                 const core::TensorValue &input,
                                 const DecoderBlockWeights &weights,
                                 int64_t in_channels, int64_t out_channels,
-                                int64_t stride) {
-  auto hidden =
-      modules::Snake1dModule({in_channels}).build(ctx, input, weights.up_snake);
+                                int64_t stride, bool allow_fused_metal) {
+  auto hidden = modules::Snake1dModule({in_channels})
+                    .build(ctx, input, weights.up_snake,
+                           modules::Conv1dLayout::ChannelsFirst,
+                           allow_fused_metal);
   const int64_t padding = (stride + 1) / 2;
   const bool crop_backend_output =
       ctx.backend_type == core::BackendType::Cpu ||
@@ -289,9 +206,9 @@ core::TensorValue decoder_block(core::ModuleBuildContext &ctx,
                                    hidden.shape.dims[2] - 2 * padding})
                  .build(ctx, hidden);
   }
-  hidden = residual_unit(ctx, hidden, weights.residual_0, out_channels, 1);
-  hidden = residual_unit(ctx, hidden, weights.residual_1, out_channels, 3);
-  hidden = residual_unit(ctx, hidden, weights.residual_2, out_channels, 9);
+  hidden = residual_unit(ctx, hidden, weights.residual_0, out_channels, 1, allow_fused_metal);
+  hidden = residual_unit(ctx, hidden, weights.residual_1, out_channels, 3, allow_fused_metal);
+  hidden = residual_unit(ctx, hidden, weights.residual_2, out_channels, 9, allow_fused_metal);
   return hidden;
 }
 
@@ -299,12 +216,14 @@ core::TensorValue encoder_block(core::ModuleBuildContext &ctx,
                                 const core::TensorValue &input,
                                 const EncoderBlockWeights &weights,
                                 int64_t in_channels, int64_t out_channels,
-                                int64_t stride) {
-  auto hidden = residual_unit(ctx, input, weights.residual_0, in_channels, 1);
-  hidden = residual_unit(ctx, hidden, weights.residual_1, in_channels, 3);
-  hidden = residual_unit(ctx, hidden, weights.residual_2, in_channels, 9);
+                                int64_t stride, bool allow_fused_metal) {
+  auto hidden = residual_unit(ctx, input, weights.residual_0, in_channels, 1, allow_fused_metal);
+  hidden = residual_unit(ctx, hidden, weights.residual_1, in_channels, 3, allow_fused_metal);
+  hidden = residual_unit(ctx, hidden, weights.residual_2, in_channels, 9, allow_fused_metal);
   hidden = modules::Snake1dModule({in_channels})
-               .build(ctx, hidden, weights.down_snake);
+               .build(ctx, hidden, weights.down_snake,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      allow_fused_metal);
   return modules::Conv1dModule({
                                    in_channels,
                                    out_channels,
@@ -327,9 +246,9 @@ load_semantic_dac_vae_weights(const assets::TensorSource &source, const Semantic
       backend, backend_type, "semantic_dacvae.weights",
       weight_context_bytes == 0 ? kCodecWeightContextBytes
                                 : weight_context_bytes);
-  weights.encoder_input = load_weight_norm_conv1d(
+  weights.encoder_input = binding::weight_norm_conv1d_from_source(
       *weights.store, source, "encoder.block.0", conv_storage_type,
-      config.encoder_dim, 1, 7);
+      config.encoder_dim, 1, 7, true, kWeightNorm);
   const int64_t encoder_rates[] = {2, 8, 10, 12};
   int64_t encoder_in_channels = config.encoder_dim;
   for (int64_t block = 0; block < 4; ++block) {
@@ -342,18 +261,18 @@ load_semantic_dac_vae_weights(const assets::TensorSource &source, const Semantic
   }
   weights.encoder_output_snake = load_snake(
       *weights.store, source, "encoder.block.5.alpha", encoder_in_channels);
-  weights.encoder_output = load_weight_norm_conv1d(
+  weights.encoder_output = binding::weight_norm_conv1d_from_source(
       *weights.store, source, "encoder.block.6", conv_storage_type,
-      config.latent_dim, encoder_in_channels, 3);
-  weights.quantizer_in_proj = load_weight_norm_conv1d(
+      config.latent_dim, encoder_in_channels, 3, true, kWeightNorm);
+  weights.quantizer_in_proj = binding::weight_norm_conv1d_from_source(
       *weights.store, source, "quantizer.in_proj", conv_storage_type,
-      2 * config.codebook_dim, config.latent_dim, 1);
-  weights.quantizer_out_proj = load_weight_norm_conv1d(
+      2 * config.codebook_dim, config.latent_dim, 1, true, kWeightNorm);
+  weights.quantizer_out_proj = binding::weight_norm_conv1d_from_source(
       *weights.store, source, "quantizer.out_proj", conv_storage_type,
-      config.latent_dim, config.codebook_dim, 1);
-  weights.decoder_input = load_weight_norm_conv1d(
+      config.latent_dim, config.codebook_dim, 1, true, kWeightNorm);
+  weights.decoder_input = binding::weight_norm_conv1d_from_source(
       *weights.store, source, "decoder.model.0", conv_storage_type,
-      config.decoder_dim, config.latent_dim, 7);
+      config.decoder_dim, config.latent_dim, 7, true, kWeightNorm);
   const int64_t rates[] = {12, 10, 8, 2};
   int64_t in_channels = config.decoder_dim;
   for (int64_t block = 0; block < 4; ++block) {
@@ -366,16 +285,17 @@ load_semantic_dac_vae_weights(const assets::TensorSource &source, const Semantic
   weights.watermark_passthrough.snake =
       load_snake(*weights.store, source,
                  "decoder.wm_model.encoder_block.pre.0.alpha", in_channels);
-  weights.watermark_passthrough.conv = load_weight_norm_conv1d(
+  weights.watermark_passthrough.conv = binding::weight_norm_conv1d_from_source(
       *weights.store, source, "decoder.wm_model.encoder_block.pre.1",
-      conv_storage_type, 1, in_channels, 7);
+      conv_storage_type, 1, in_channels, 7, true, kWeightNorm);
   weights.store->upload();
   return weights;
 }
 
 core::TensorValue build_semantic_dac_vae_decode(
     core::ModuleBuildContext &ctx, const core::TensorValue &latent_btd,
-    const CodecWeights &weights, const SemanticDacVaeConfig &config) {
+    const CodecWeights &weights, const SemanticDacVaeConfig &config,
+    bool allow_fused_metal) {
   auto hidden = modules::TransposeModule({{0, 2, 1}, 3}).build(ctx, latent_btd);
   // im2col requires an element stride on its time axis even when there is only
   // one frame. GGML's generic contiguous predicate ignores singleton strides.
@@ -398,11 +318,13 @@ core::TensorValue build_semantic_dac_vae_decode(
   for (size_t i = 0; i < weights.decoder_blocks.size(); ++i) {
     const int64_t out_channels = in_channels / 2;
     hidden = decoder_block(ctx, hidden, weights.decoder_blocks[i], in_channels,
-                           out_channels, rates[i]);
+                           out_channels, rates[i], allow_fused_metal);
     in_channels = out_channels;
   }
   hidden = modules::Snake1dModule({in_channels})
-               .build(ctx, hidden, weights.watermark_passthrough.snake);
+               .build(ctx, hidden, weights.watermark_passthrough.snake,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      allow_fused_metal);
   hidden = modules::Conv1dModule(
                {
                    in_channels,
@@ -419,7 +341,8 @@ core::TensorValue build_semantic_dac_vae_decode(
 
 core::TensorValue build_semantic_dac_vae_encode(
     core::ModuleBuildContext &ctx, const core::TensorValue &waveform_bct,
-    const CodecWeights &weights, const SemanticDacVaeConfig &config) {
+    const CodecWeights &weights, const SemanticDacVaeConfig &config,
+    bool allow_fused_metal) {
   auto hidden =
       modules::Conv1dModule({
                                 1,
@@ -436,11 +359,13 @@ core::TensorValue build_semantic_dac_vae_encode(
   for (size_t i = 0; i < weights.encoder_blocks.size(); ++i) {
     const int64_t out_channels = in_channels * 2;
     hidden = encoder_block(ctx, hidden, weights.encoder_blocks[i], in_channels,
-                           out_channels, rates[i]);
+                           out_channels, rates[i], allow_fused_metal);
     in_channels = out_channels;
   }
   hidden = modules::Snake1dModule({in_channels})
-               .build(ctx, hidden, weights.encoder_output_snake);
+               .build(ctx, hidden, weights.encoder_output_snake,
+                      modules::Conv1dLayout::ChannelsFirst,
+                      allow_fused_metal);
   hidden = modules::Conv1dModule({
                                      in_channels,
                                      config.latent_dim,
@@ -479,6 +404,14 @@ std::vector<float> reflect_pad_right_to_multiple(std::vector<float> samples,
   return samples;
 }
 
+size_t count_snake_1d_nodes(ggml_cgraph * graph) {
+  size_t count = 0;
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    if (ggml_graph_node(graph, i)->op == GGML_OP_SNAKE_1D) ++count;
+  }
+  return count;
+}
+
 } // namespace
 
 class SemanticDacVaeRuntime::Impl {
@@ -489,7 +422,8 @@ public:
       : config_(config), execution_(execution),
         weights_(load_semantic_dac_vae_weights(*source, config, execution.backend(),
             execution.backend_type(), options.weight_context_bytes, options.weight_storage_type)),
-        graph_arena_bytes_(options.graph_arena_bytes) {}
+        graph_arena_bytes_(options.graph_arena_bytes),
+        allow_metal_snake_fusion_(options.enable_metal_snake_fusion) {}
 
   void set_decode_chunking(int64_t chunk_steps, int64_t overlap_steps) {
     if (chunk_steps < 0 || overlap_steps < 0) {
@@ -695,10 +629,15 @@ private:
           core::TensorShape::from_dims({1, 1, padded_samples_}));
       ggml_set_input(waveform_.tensor);
       auto output = build_semantic_dac_vae_encode(build_ctx, waveform_,
-                                               owner.weights_, config);
+                                               owner.weights_, config,
+                                               owner.allow_metal_snake_fusion_);
       output_ = core::ensure_backend_addressable_layout(build_ctx, output);
       ggml_set_output(output_.tensor);
       ggml_build_forward_expand(graph_owner_.graph(), output_.tensor);
+      if (debug::trace_log_enabled()) {
+        debug::trace_log_scalar("semantic_dacvae.encode.snake_nodes",
+                                count_snake_1d_nodes(graph_owner_.graph()));
+      }
       graph_owner_.allocate();
     }
 
@@ -735,10 +674,15 @@ private:
           core::TensorShape::from_dims({1, latent_steps_, config.codebook_dim}));
       ggml_set_input(latent_.tensor);
       auto output = build_semantic_dac_vae_decode(
-          build_ctx, latent_, owner.weights_, owner.config_);
+          build_ctx, latent_, owner.weights_, owner.config_,
+          owner.allow_metal_snake_fusion_);
       output_ = core::ensure_backend_addressable_layout(build_ctx, output);
       ggml_set_output(output_.tensor);
       ggml_build_forward_expand(graph_owner_.graph(), output_.tensor);
+      if (debug::trace_log_enabled()) {
+        debug::trace_log_scalar("semantic_dacvae.decode.snake_nodes",
+                                count_snake_1d_nodes(graph_owner_.graph()));
+      }
       graph_owner_.allocate();
     }
 
@@ -777,6 +721,7 @@ private:
   core::ExecutionContext &execution_;
   CodecWeights weights_;
   size_t graph_arena_bytes_ = 0;
+  bool allow_metal_snake_fusion_ = true;
   std::unique_ptr<Graph> graph_;
   std::unique_ptr<EncodeGraph> encode_graph_;
 };

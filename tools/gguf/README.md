@@ -27,6 +27,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [audio8_tts/audio8_tts_codec_prepare.py](audio8_tts/audio8_tts_codec_prepare.py) | Prepare source weights or package assets |
 | [audio8_tts/audio8_tts_convert.py](audio8_tts/audio8_tts_convert.py) | Model weights to GGUF |
 | [auk_convert.py](auk_convert.py) | Model weights to GGUF |
+| [beat_this_convert.py](beat_this_convert.py) | Beat This! final0 and small0 checkpoints to F32 GGUF |
 | [bs_roformer_weights_prepare.py](bs_roformer_weights_prepare.py) | Prepare source weights or package assets |
 | [canary_asr_weights_prepare.py](canary_asr_weights_prepare.py) | Prepare source weights or package assets |
 | [ced_convert.py](ced_convert.py) | Model weights to GGUF |
@@ -35,6 +36,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [confucius4_tts_convert.py](confucius4_tts_convert.py) | Model weights to GGUF |
 | [controlfoley_convert.py](controlfoley_convert.py) | Model weights to GGUF |
 | [deepfilternet2_weights_prepare.py](deepfilternet2_weights_prepare.py) | Prepare source weights or package assets |
+| [deformer_convert.py](deformer_convert.py) | DeFormer-M and DeFormer-S release checkpoints to F32 GGUF |
 | [demucs_weights_prepare.py](demucs_weights_prepare.py) | Prepare source weights or package assets |
 | [dettato_convert.py](dettato_convert.py) | Model weights to GGUF |
 | [dramabox_silence_latent_prepare.py](dramabox_silence_latent_prepare.py) | Prepare source weights or package assets |
@@ -133,6 +135,7 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [supertonic_onnx_weights_prepare.py](supertonic_onnx_weights_prepare.py) | Prepare source weights or package assets |
 | [tf_gridnet_convert.py](tf_gridnet_convert.py) | Model weights to GGUF |
 | [tiny_voca_convert.py](tiny_voca_convert.py) | Model weights to GGUF |
+| [tinyasr_convert.py](tinyasr_convert.py) | TinyASR `.tzf` and Silero VAD weights to Q4_0, Q8_0, F16 or F32 GGUF |
 | [tone_color_vc_convert.py](tone_color_vc_convert.py) | Model weights to GGUF |
 | [underdog_bark3/underdog_bark3_convert.py](underdog_bark3/underdog_bark3_convert.py) | Model weights to GGUF |
 | [underdog_bark3/underdog_bark3_plus_convert.py](underdog_bark3/underdog_bark3_plus_convert.py) | Model weights to GGUF |
@@ -153,3 +156,4 @@ Reference runners, fixture generators and parity/lifecycle tests belong under `t
 | [yue2_convert.py](yue2_convert.py) | Model weights to GGUF |
 | [zipvoice/zipvoice_convert.py](zipvoice/zipvoice_convert.py) | Model weights to GGUF |
 | [zipvoice/zipvoice_zh_dictionary_export.py](zipvoice/zipvoice_zh_dictionary_export.py) | Export weights or package assets |
+| [zonos3_small_convert.py](zonos3_small_convert.py) | Model weights to GGUF |

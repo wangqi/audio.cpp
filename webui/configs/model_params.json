@@ -1,4 +1,38 @@
 {
+  "tinyasr": [
+    {"name":"num_beams","type":"number","label":"Beam count","default":4,"minimum":1,"maximum":16,"step":1},
+    {"name":"return_timestamps","type":"bool","label":"Word timestamps","default":false}
+  ],
+  "voxtream3": [
+    {"name":"temperature","type":"number","label":"Temperature","default":0.9,"minimum":0,"step":0.05},
+    {"name":"top_k","type":"number","label":"Top K","default":50,"minimum":1,"step":1},
+    {"name":"top_p","type":"number","label":"Top P","default":0.9,"minimum":0,"maximum":1,"step":0.05},
+    {"name":"guidance_scale","type":"number","label":"Guidance scale","default":2,"minimum":0,"step":0.1},
+    {"name":"acoustic_guidance_scale","type":"number","label":"Acoustic guidance scale","default":2,"minimum":0,"step":0.1},
+    {"name":"mog_guidance_scale","type":"number","label":"MoG guidance scale","default":2,"minimum":0,"step":0.1},
+    {"name":"duration_sec","type":"number","label":"Maximum audio duration (seconds)","default":300,"minimum":0,"maximum":300,"step":1},
+    {"name":"speaking_rate","type":"number","label":"Speaking rate (syllables per second)","info":"Use zero for natural timing.","default":0,"minimum":0,"step":0.1},
+    {"name":"normalize_reference","type":"bool","label":"Normalize reference","default":true}
+  ],
+  "deformer": [
+    {"name":"audio_chunk_overlap_sec","type":"number","label":"Window overlap (seconds)","minimum":0,"maximum":3.9,"step":0.1,"default":2}
+  ],
+  "overtone": [
+    {"name":"audio_chunk_duration_sec","type":"number","label":"Window duration (seconds)","minimum":0.5,"maximum":30,"step":0.01,"default":2.72},
+    {"name":"audio_chunk_overlap_sec","type":"number","label":"Window overlap (seconds)","minimum":0,"step":0.01,"placeholder":"25% of window duration","info":"Must be shorter than the window."},
+    {"name":"steps","type":"number","label":"Steps","minimum":1,"maximum":16,"step":1,"default":2},
+    {"name":"solver","type":"choice","label":"Solver","choices":["euler","midpoint"],"default":"euler"}
+  ],
+  "irodori_tts_v5": [
+    {"name":"num_inference_steps","type":"number","label":"Sampling steps","minimum":1,"step":1,"placeholder":"RF 40 or MeanFlow 4"},
+    {"name":"duration_sec","type":"number","label":"Target duration (seconds)","minimum":0,"step":0.1,"placeholder":"Predicted from text"},
+    {"name":"duration_scale","type":"number","label":"Predicted duration multiplier","minimum":0.01,"step":0.01,"default":1},
+    {"name":"guidance_scale","type":"number","label":"Guidance scale","minimum":0,"step":0.1,"placeholder":"Use individual scales","info":"Overrides all guidance scales. Set to zero to disable guidance."},
+    {"name":"trim_tail","type":"bool","label":"Trim trailing silence","default":true},
+    {"name":"stream_frames_per_event","type":"number","label":"Frames per streaming event","minimum":1,"step":1,"default":12,"info":"Streaming only. Each frame is 40 ms."},
+    {"name":"mem_saver","type":"bool","label":"Memory saver","default":true,"scope":"session","session_option":"irodori_tts_v5.mem_saver","info":"Release graphs between stages. Reload after changing."},
+    {"name":"style_instruct","type":"text","label":"Style caption"}
+  ],
   "fish_realtime": [
     {"name":"moe_cpu_expert_layers","type":"number","scope":"session","session_option":"moe_cpu_expert_layers","label":"CPU expert layers","minimum":0,"step":1,"info":"Move routed experts for the first N layers to RAM."},
     {"name": "system_prompt", "type": "text", "label": "System prompt", "info": "Optional system message."},
@@ -61,7 +95,8 @@
     {"name": "crop_mode", "type": "choice", "label": "Crop mode", "info": "Detect and align a face, or use an aligned 512-pixel portrait.", "default": "auto", "choices": ["auto", "aligned"]},
     {"name": "fade_in_duration_sec", "type": "number", "label": "Fade in duration sec", "info": "Expression fade-in duration.", "default": 0, "minimum": 0},
     {"name": "fade_out_duration_sec", "type": "number", "label": "Fade out duration sec", "info": "Expression fade-out duration.", "default": 0, "minimum": 0},
-    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "ditto.exec_plan", "default": "{}", "info": "JSON execution plan. renderer.impl is ggml (default) or cudnn (CUDA only). cudnn uses F16 renderer weights/activations, matching official CUDA autocast. HuBERT and LMDM remain F32. No artifacts or params are used."}
+    {"name": "renderer_implicit_gemm", "type": "bool", "label": "Renderer implicit GEMM", "scope": "session", "session_option": "ditto.renderer_implicit_gemm", "default": true, "info": "Applies only to eligible CUDA GGML convolutions with F16 weights. Reload after changing."},
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "ditto.exec_plan", "default": "{}", "info": "Choose ggml or cudnn (CUDA) for the renderer. Reload after changing."}
   ],
   "talkinghead": [
     {"name": "emotion", "type": "choice", "label": "Emotion (blank = checkpoint)", "info": "Optional emotion override; otherwise retain checkpoint conditioning.", "choices": ["", "angry", "disgust", "fear", "happy", "neutral", "sad", "surprise", "contempt"]},
@@ -73,7 +108,8 @@
     {"name": "fade_in_duration_sec", "type": "number", "label": "Fade in duration sec", "info": "Expression fade-in duration.", "default": 0, "minimum": 0},
     {"name": "fade_out_duration_sec", "type": "number", "label": "Fade out duration sec", "info": "Expression fade-out duration.", "default": 0, "minimum": 0},
     {"name": "head_motion", "type": "number", "label": "Head motion", "info": "Head movement strength around the source pose; defaults to one for photos and zero for videos.", "minimum": 0},
-    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "talkinghead.exec_plan", "default": "{}", "info": "JSON execution plan. renderer.impl is ggml, cudnn (CUDA only), or ane (Metal only, built with ENGINE_ENABLE_ANE and ENGINE_ENABLE_METAL). Metal defaults to ane when this renderer is built; select ggml to use the original renderer directly. ANE initialization or execution failures switch the session to GGML with a warning and retry the operation. An unavailable ANE renderer also uses GGML. ANE compiles fixed-shape F16 motion-hourglass and decoder graphs at session creation; model-local Metal shaders handle occlusion prediction, sampling and warping, and stitching uses CPU BLAS. CUDA defaults to cudnn when both cuDNN Conv2D and Conv3D are compiled in; otherwise ggml. cudnn uses F16 renderer weights/activations, matching official CUDA autocast. Audio and motion students remain F32. No artifacts or params are used."}
+    {"name": "renderer_implicit_gemm", "type": "bool", "label": "Renderer implicit GEMM", "scope": "session", "session_option": "talkinghead.renderer_implicit_gemm", "default": true, "info": "Applies only to eligible CUDA GGML convolutions with F16 weights. Reload after changing."},
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "scope": "session", "session_option": "talkinghead.exec_plan", "default": "{}", "info": "Choose ggml, cudnn (CUDA), or ane (Metal) for the renderer. Reload after changing."}
   ],
   "kale_tts": [
     {"name": "speed", "type": "number", "label": "Speed", "info": "Speech speed multiplier; 1.0 is each voice's own pace.", "default": 1.0, "minimum": 0.25, "maximum": 4.0}
@@ -154,6 +190,38 @@
     {"name":"expert_cache_size","type":"number","label":"Expert cache size","info":"Expert slots per MoE layer with disk_experts; at least twice the largest routed top-k.","scope":"session","session_option":"zonos2.expert_cache_size","default":8,"minimum":4,"maximum":16,"step":1},
     {"name":"disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers copying selected experts with disk_experts and without pin_experts.","scope":"session","session_option":"zonos2.disk_expert_read_threads","default":1,"minimum":1,"maximum":64,"step":1}
   ],
+  "zonos3_small": [
+    {"name":"language","type":"text","label":"Language","info":"TTS text normalizer (en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn, ko; aliases en, fr, pt, zh); auto reads the text as typed.","default":"auto"},
+    {"name":"temperature","type":"number","label":"Temperature","info":"Sampling temperature; 0 decodes greedily.","default":0.75,"minimum":0,"step":0.05},
+    {"name":"top_k","type":"number","label":"Top k","info":"Candidates per codebook, capped at 128; 0 = no limit.","default":80,"minimum":0,"step":1},
+    {"name":"top_p","type":"number","label":"Top p","info":"Nucleus probability (mass before each candidate).","default":0.69,"minimum":0,"maximum":1,"step":0.01},
+    {"name":"repetition_penalty","type":"number","label":"Repetition penalty","info":"Penalty on codes of codebooks 0-5 seen in the last 96 frames.","default":2.4,"minimum":1,"step":0.1},
+    {"name":"instruction","type":"text","label":"Instruction","info":"Free text in the system turn describing the speaking style."},
+    {"name":"pauses","type":"bool","label":"Pauses","info":"Pause only at [pause:x] tags.","default":false},
+    {"name":"reference_text","type":"text","label":"Reference text","info":"Transcript of the reference clip (optional)."},
+    {"name":"text_chunk_size","type":"number","label":"Text chunk size","info":"Maximum code points per long-form chunk.","default":1000,"minimum":1,"step":1},
+    {"name":"exec_plan","type":"text","label":"Execution plan JSON","info":"Place the wave encoder and reference compressor, e.g. {\"wave_encoder\":{\"backend\":\"cuda\"},\"refcomp\":{\"backend\":\"cuda\"}}. Both run on the CPU by default. Reload after changing.","scope":"session","session_option":"zonos3_small.exec_plan","default":"{}"},
+    {"name":"voice_cache_slots","type":"number","label":"Voice cache slots","info":"Clips whose wave-encoder latents a session keeps; 0 disables the cache.","scope":"session","session_option":"zonos3_small.voice_cache_slots","default":4,"minimum":0,"step":1},
+    {"name":"stream_chunk_frames","type":"number","label":"Stream chunk frames","info":"Maximum 15 Hz frames per streamed decoder chunk.","scope":"session","session_option":"zonos3_small.stream_chunk_frames","default":16,"minimum":1,"maximum":64,"step":1},
+    {"name":"moe_disk_experts","type":"bool","label":"Disk experts","info":"Keep the routed expert banks in the GGUF/host memory and stage the selected experts through a bounded per-layer cache on the compute backend.","scope":"session","session_option":"moe_disk_experts","default":false},
+    {"name":"moe_pin_experts","type":"bool","label":"Pin experts","info":"With disk experts, hold the full expert banks in pinned host memory for direct uploads.","scope":"session","session_option":"moe_pin_experts","default":false},
+    {"name":"moe_expert_cache_size","type":"number","label":"Expert cache size","info":"Expert slots per MoE layer with disk experts; at least twice the routed top-8.","scope":"session","session_option":"moe_expert_cache_size","default":16,"minimum":16,"maximum":256,"step":1},
+    {"name":"moe_disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers copying selected experts with disk experts and without pinned experts.","scope":"session","session_option":"moe_disk_expert_read_threads","default":1,"minimum":1,"maximum":64,"step":1}
+  ],
+  "zonos3-small-asr": [
+    {"name":"temperature","type":"number","label":"Temperature","info":"Sampling temperature; 0 decodes greedily.","default":0,"minimum":0,"step":0.05},
+    {"name":"top_k","type":"number","label":"Top k","info":"Candidates per step, capped at 128; 0 = no limit.","default":0,"minimum":0,"step":1},
+    {"name":"top_p","type":"number","label":"Top p","info":"Nucleus probability (mass before each candidate).","default":1,"minimum":0,"maximum":1,"step":0.01},
+    {"name":"instruction","type":"text","label":"Instruction","info":"Free text in the system turn describing how to transcribe."},
+    {"name":"pauses","type":"bool","label":"Pauses","info":"Mark gaps of 0.35 s or more as [pause:x].","default":false},
+    {"name":"speaker_labels","type":"bool","label":"Speaker labels","info":"Label speaker turns as [speaker:k]. Excludes pauses.","default":false},
+    {"name":"target_language","type":"text","label":"Target language","info":"Translate the speech into this language (for example French) instead of transcribing it."},
+    {"name":"exec_plan","type":"text","label":"Execution plan JSON","info":"Place the wave encoder and reference compressor, e.g. {\"wave_encoder\":{\"backend\":\"cuda\"},\"refcomp\":{\"backend\":\"cuda\"}}. Both run on the CPU by default. Reload after changing.","scope":"session","session_option":"zonos3_small.exec_plan","default":"{}"},
+    {"name":"moe_disk_experts","type":"bool","label":"Disk experts","info":"Keep the routed expert banks in the GGUF/host memory and stage the selected experts through a bounded per-layer cache on the compute backend.","scope":"session","session_option":"moe_disk_experts","default":false},
+    {"name":"moe_pin_experts","type":"bool","label":"Pin experts","info":"With disk experts, hold the full expert banks in pinned host memory for direct uploads.","scope":"session","session_option":"moe_pin_experts","default":false},
+    {"name":"moe_expert_cache_size","type":"number","label":"Expert cache size","info":"Expert slots per MoE layer with disk experts; at least twice the routed top-8.","scope":"session","session_option":"moe_expert_cache_size","default":16,"minimum":16,"maximum":256,"step":1},
+    {"name":"moe_disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers copying selected experts with disk experts and without pinned experts.","scope":"session","session_option":"moe_disk_expert_read_threads","default":1,"minimum":1,"maximum":64,"step":1}
+  ],
   "zonos3": [
     {"name":"language","type":"text","label":"Language","info":"Text-normalization grammar: en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn or ko (aliases en, fr, pt, zh). The model itself takes no language input.","default":"en_us"},
     {"name":"text_normalization","type":"bool","label":"Text normalization","info":"Rewrite numbers, symbols and abbreviations into spoken form with zyphra-textnorm. Builds without AUDIOCPP_ZONOS3_TEXTNORM only collapse line breaks.","default":true},
@@ -186,7 +254,7 @@
     {"name":"return_timestamps","type":"bool","label":"Word timestamps","info":"Include word timestamps in the displayed response."},
     {"name":"max_tokens","type":"number","label":"Max tokens","info":"Maximum TDT generated tokens; 0 or omitted uses the model-derived limit.","default":0,"minimum":0,"step":1},
     {"name":"audio_chunk_mode","type":"choice","label":"Audio chunk mode","info":"Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed.","default":"auto","choices":["auto","fixed","vad","none"]},
-    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override.","minimum":0.001,"step":0.1},
+    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override.","default":30,"minimum":0.001,"step":0.1},
     {"name":"offline_mode","type":"choice","label":"Offline mode","info":"Offline encoder scheduling. full_context encodes the whole utterance, long_form uses bounded overlapping windows, and auto selects long_form beyond audio_chunk_threshold_sec.","scope":"session","session_option":"haas_asr.offline_mode","default":"full_context","choices":["full_context","long_form","auto"]},
     {"name":"perf_mode","type":"choice","label":"Perf mode","info":"Encoder attention implementation. Default off uses the validated relative-attention path; flash_attention enables the fused implementation, which was numerically validated but slower on the tested hardware.","scope":"session","session_option":"haas_asr.perf_mode","default":"off","choices":["off","flash_attention"]}
   ],
@@ -194,7 +262,7 @@
     {"name":"return_timestamps","type":"bool","label":"Word timestamps","info":"Include word timestamps in the displayed response."},
     {"name":"max_tokens","type":"number","label":"Max tokens","info":"Maximum TDT generated tokens; 0 or omitted uses the model-derived limit.","default":0,"minimum":0,"step":1},
     {"name":"audio_chunk_mode","type":"choice","label":"Audio chunk mode","info":"Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed.","default":"auto","choices":["auto","fixed","vad","none"]},
-    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override.","minimum":0.001,"step":0.1},
+    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override.","default":30,"minimum":0.001,"step":0.1},
     {"name":"offline_mode","type":"choice","label":"Offline mode","info":"Offline encoder scheduling. full_context encodes the whole utterance, long_form uses bounded overlapping windows, and auto selects long_form beyond audio_chunk_threshold_sec.","scope":"session","session_option":"fluid_speech.offline_mode","default":"full_context","choices":["full_context","long_form","auto"]},
     {"name":"perf_mode","type":"choice","label":"Perf mode","info":"Encoder attention implementation. Default off uses the relative-attention path validated against NeMo; flash_attention enables the fused implementation.","scope":"session","session_option":"fluid_speech.perf_mode","default":"off","choices":["off","flash_attention"]}
   ],
@@ -204,7 +272,7 @@
     {"name":"hotwords_score","type":"number","label":"Hotwords score","info":"Phonon-2/Bark native matching-piece logit bonus; duration scores and blank are not biased.","default":2.0,"minimum":0,"maximum":100,"step":0.1},
     {"name":"max_tokens","type":"number","label":"Max tokens","info":"Maximum TDT generated tokens; 0 or omitted uses the model-derived limit.","default":0,"minimum":0,"step":1},
     {"name":"audio_chunk_mode","type":"choice","label":"Audio chunk mode","info":"Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed.","default":"auto","choices":["auto","fixed","vad","none"]},
-    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override.","minimum":0.001,"step":0.1},
+    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override.","default":30,"minimum":0.001,"step":0.1},
     {"name":"offline_mode","type":"choice","label":"Offline mode","info":"Offline encoder scheduling. full_context encodes the whole utterance, long_form uses bounded overlapping windows, and auto selects long_form beyond audio_chunk_threshold_sec.","scope":"session","session_option":"phonon2_asr.offline_mode","default":"full_context","choices":["full_context","long_form","auto"]},
     {"name":"perf_mode","type":"choice","label":"Perf mode","info":"Encoder attention implementation. Default off uses the validated relative-attention path; flash_attention enables the fused implementation, which was numerically validated but slower on the tested hardware.","scope":"session","session_option":"phonon2_asr.perf_mode","default":"off","choices":["off","flash_attention"]}
   ],
@@ -214,7 +282,7 @@
     {"name":"hotwords_score","type":"number","label":"Hotwords score","info":"Phonon-2/Bark native matching-piece logit bonus; duration scores and blank are not biased.","default":2.0,"minimum":0,"maximum":100,"step":0.1},
     {"name":"max_tokens","type":"number","label":"Max tokens","info":"Maximum TDT generated tokens; 0 or omitted uses the model-derived limit.","default":0,"minimum":0,"step":1},
     {"name":"audio_chunk_mode","type":"choice","label":"Audio chunk mode","info":"Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed.","default":"auto","choices":["auto","fixed","vad","none"]},
-    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override.","minimum":0.001,"step":0.1},
+    {"name":"audio_chunk_duration_sec","type":"number","label":"Audio chunk duration sec","info":"VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override.","default":30,"minimum":0.001,"step":0.1},
     {"name":"offline_mode","type":"choice","label":"Offline mode","info":"Offline encoder scheduling. full_context encodes the whole utterance, long_form uses bounded overlapping windows, and auto selects long_form beyond audio_chunk_threshold_sec.","scope":"session","session_option":"underdog_bark3.offline_mode","default":"full_context","choices":["full_context","long_form","auto"]},
     {"name":"perf_mode","type":"choice","label":"Perf mode","info":"Encoder attention implementation. Default off uses the validated relative-attention path; flash_attention enables the fused implementation, which was numerically validated but slower on the tested hardware.","scope":"session","session_option":"underdog_bark3.perf_mode","default":"off","choices":["off","flash_attention"]}
   ],
@@ -236,7 +304,7 @@
     {"name":"pin_experts","type":"bool","label":"Keep experts in pinned RAM","info":"With disk_experts, retain complete native expert banks in pinned host RAM for direct uploads. Requires pinned host-buffer support.","scope":"session","session_option":"nemotron_transcribe.pin_experts","default":false},
     {"name":"expert_cache_size","type":"number","label":"GPU expert slots per layer","info":"Resident expert slots per routed layer with disk_experts. Must cover the model's experts per token and cannot exceed its expert count.","scope":"session","session_option":"nemotron_transcribe.expert_cache_size","default":8,"minimum":1,"step":1},
     {"name":"disk_expert_read_threads","type":"number","label":"Disk expert read threads","info":"Host workers for staging GGUF expert ranges when disk_experts is true and pin_experts is false. Parallel reads require OpenMP or Apple dispatch.","scope":"session","session_option":"nemotron_transcribe.disk_expert_read_threads","default":4,"minimum":1,"maximum":64,"step":1},
-    {"name":"flash_attention","type":"bool","label":"Flash attention","info":"Use flash attention in the speech and speaker encoders.","scope":"session","session_option":"nemotron_transcribe.flash_attention","default":true}
+    {"name":"flash_attention","type":"bool","label":"Flash attention","info":"Use flash attention in the speech and speaker encoders and the decoder.","scope":"session","session_option":"nemotron_transcribe.flash_attention","default":true}
   ],
   "qwen_audio_jev": [
     {"name":"question","type":"text","label":"Question","lines":2,"default":"Is anyone speaking in this audio?"},
@@ -343,6 +411,8 @@
     {"name":"speech_pad_ms","type":"number","label":"Speech padding (ms)","default":0,"minimum":0,"step":10}
   ],
   "gigaam_vad": [
+    {"name":"min_speech_duration_ms","type":"number","label":"Minimum speech (ms)","default":100,"minimum":0,"step":1},
+    {"name":"max_segment_duration_sec","type":"number","label":"Maximum segment duration (seconds)","default":30,"minimum":1,"step":0.1,"info":"Applies to longform segmentation."},
     {"name":"segmentation","type":"choice","label":"Segmentation","default":"speech","choices":["speech","longform"]},
     {"name":"threshold","type":"number","label":"Speech threshold","default":0.5,"minimum":0,"maximum":1,"step":0.05},
     {"name":"neg_threshold","type":"number","label":"Speech end threshold","default":0.35,"minimum":0,"maximum":1,"step":0.05},
@@ -823,18 +893,20 @@
   ],
 
   "ace_music": [
+    {"name": "perf_mode", "type": "choice", "label": "Performance mode", "choices": ["off", "cuda_perf"], "default": "off", "scope": "session", "session_option": "ace_music.perf_mode", "info": "cuda_perf can also benefit other backends. Reload after changing."},
+    {"name": "stream_chunk_policy", "type": "choice", "label": "Streaming chunk policy", "choices": ["fixed", "grow"], "default": "fixed", "info": "Streaming only. Grow starts at 32 frames and doubles up to the window size."},
+    {"name": "stream_frames_per_event", "type": "number", "label": "Streaming window (frames)", "minimum": 32, "maximum": 768, "step": 1, "default": 768, "info": "Streaming only. Includes overlap. Each frame is 40 ms."},
     {"name": "num_inference_steps", "type": "number", "label": "Sampling steps", "default": 15, "minimum": 1, "step": 1, "precision": 0},
     {"name": "sampler_mode", "type": "choice", "label": "Sampler", "default": "ab3", "choices": ["ab3", "euler"]},
     {"name": "loop_depth", "type": "choice", "label": "Language-model loop depth", "default": "2", "choices": ["1", "2", "3"]},
-    {"name": "generate_score", "type": "bool", "label": "Generate ABC score", "default": false, "info": "Generate a musical score before the music tokens."},
-    {"name": "mem_saver", "type": "choice", "label": "Memory saver", "choices": ["off", "balanced", "aggressive"], "default": "off", "info": "Balanced uses CPU text encoding and smaller VAE tiles. Aggressive also releases the language model before offline rendering, delaying first audio.", "scope": "session", "session_option": "ace_music.mem_saver"},
+    {"name": "mem_saver_level", "type": "number", "label": "Memory saver level", "step": 1, "precision": 0, "default": 0, "info": "0 keeps defaults. Level 1 and above use CPU text encoding and smaller VAE tiles. Level 2 and above also release the language model before offline rendering, delaying first audio.", "scope": "session", "session_option": "ace_music.mem_saver_level"},
     {"name": "vae_tile_frames", "type": "number", "label": "VAE tile frames", "default": 128, "minimum": 33, "maximum": 128, "step": 1, "precision": 0, "info": "Includes 32 frames of context. Smaller tiles reduce VRAM; memory saver caps this at 64.", "scope": "session", "session_option": "ace_music.vae_tile_frames"},
     {"name": "vae_direct_output_conv", "type": "bool", "label": "Direct VAE output convolution", "default": false, "info": "Requires CUDA and vae.impl=ggml in the execution plan. Uses slightly more VRAM for faster decoding.", "scope": "session", "session_option": "ace_music.vae_direct_output_conv"},
     {"name": "llm_weight_type", "type": "choice", "label": "Language-model weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "ace_music.llm_weight_type"},
     {"name": "dit_weight_type", "type": "choice", "label": "DiT weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "ace_music.dit_weight_type"},
     {"name": "text_encoder_weight_type", "type": "choice", "label": "Text-encoder weights", "default": "native", "choices": ["native", "f32", "f16", "bf16", "q8_0"], "info": "Native preserves the selected package precision. Reload after changing.", "scope": "session", "session_option": "ace_music.text_encoder_weight_type"},
     {"name": "vae_weight_type", "type": "choice", "label": "Waveform decoder weights", "default": "native", "choices": ["native", "f16", "f32"], "info": "F32 requires vae.impl=ggml. cuDNN and ANE require F16. Reload after changing.", "scope": "session", "session_option": "ace_music.vae_weight_type"},
-    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "default": "{}", "info": "text_encoder.backend may be cpu or the model backend. vae.impl is ggml, cudnn (CUDA with compiled cuDNN support), or ane (Metal with compiled ANE support). CUDA automatically uses cuDNN when available. Reload after changing.", "scope": "session", "session_option": "ace_music.exec_plan"}
+    {"name": "exec_plan", "type": "text", "label": "Execution plan JSON", "default": "{}", "info": "Configure the text encoder and VAE backends. Reload after changing.", "scope": "session", "session_option": "ace_music.exec_plan"}
   ],
 
   "ace_step": [

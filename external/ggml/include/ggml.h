@@ -460,7 +460,13 @@ extern "C" {
         GGML_MUL_MAT_LOWERING_CUDA_TILE_F16_ACCUM_OUTPUT = 3,
         GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS           = 4,
         GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS            = 5,
+        GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS      = 6,
+        // Metal Q8_0 x F32 two-row matvec; src1 has two rows and src0 rows are
+        // processed in groups of GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS.
+        GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR             = 7,
     };
+
+#define GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS 2
 
     // model file types
     enum ggml_ftype {
@@ -2240,12 +2246,25 @@ extern "C" {
         int                   d1, // dilation dimension 1
         bool                  is_2D);
 
+    enum ggml_col2im_1d_layout {
+        GGML_COL2IM_1D_LAYOUT_CHANNELS_FIRST = 0,
+        GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST  = 1,
+    };
+
     GGML_API struct ggml_tensor * ggml_col2im_1d(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,   // columns [K*OC, T_in]
         int                   s0,  // stride
         int                   oc,  // output channels
         int                   p0); // crop padding
+
+    GGML_API struct ggml_tensor * ggml_col2im_1d_ext(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,      // columns [K*OC, T_in]
+        int                   s0,     // stride
+        int                   oc,     // output channels
+        int                   p0,     // crop padding
+        enum ggml_col2im_1d_layout layout);
 
     GGML_API struct ggml_tensor * ggml_conv_1d(
             struct ggml_context * ctx,
@@ -2858,6 +2877,18 @@ extern "C" {
             float                 scale,
             float                 max_bias,
             float                 logit_softcap);
+
+    enum ggml_flash_attn_ext_lowering {
+        GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT = 0,
+        // Request a 128x128 CUDA MMA tile for supported head-64 self attention with F16 keys and values.
+        GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128 = 1,
+        // Apply FATTN_KQ_MAX_OFFSET in Vulkan scalar and CM1 Flash Attention to raise FP16 numerator headroom.
+        GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET = 2,
+    };
+
+    GGML_API void ggml_flash_attn_ext_set_lowering(
+            struct ggml_tensor * a,
+            enum ggml_flash_attn_ext_lowering lowering);
 
     GGML_API void ggml_flash_attn_ext_set_prec(
             struct ggml_tensor * a,

@@ -44,6 +44,7 @@ Routing IDs are I32 [selected,tokens] logical experts; weights have the same ass
 | `cpu_layers` | Registered layer ordinals assigned to CPU; map model indices explicitly |
 | `pin_host_weights` | Host-weight pinning choice |
 | `read_threads` | Expert storage read parallelism |
+| `pread_experts` | Opt in to [positional reads on Apple platforms](../usage.md#shared-moe-session-controls) with unpinned staged storage and no host cache |
 | `policies.placement`, `policies.eviction` | Independent `PolicySelection{name, parameters}` |
 
 `register_layer(LayerBindings, LayerMath)` returns an engine-owned `LayerId`. Bindings specify each projection's tensor name, disk name, shape and role; mathematics supplies router/expert behavior. Call `finalize_weights()` after registration. `route()` allows model-local composition around routed experts; `build()` provides integrated expert graph construction. The phased alternative uses `add_call(layer,shape,workspace)` and a graph sequence containing ordinary graph and expert call steps.
@@ -62,4 +63,4 @@ Policies choose destinations or eviction candidates, not transfers, synchronizat
 
 ## Callers and validation
 
-Current callers include [Drama3](../../src/community_models/fish_drama3), [Ming3](../../src/models/ming3_audio), [Nemotron Transcribe](../../src/community_models/nemotron_transcribe), [Zonos2](../../src/community_models/zonos2) and [Zonos3](../../src/community_models/zonos3). [Engine math](../../tests/unittests/test_moe_engine_math.cpp), [composition](../../tests/unittests/test_moe_engine_composition.cpp) and [graph integration](../../tests/unittests/test_moe_prepared_graph.cpp) exercise distinct contracts. Staging tests must overflow cache capacity and revisit evicted experts; lifecycle tests must compare outputs after reuse.
+Current callers include [Drama3](../../src/community_models/fish_drama3), [Ming3](../../src/models/ming3_audio), [Nemotron Transcribe](../../src/community_models/nemotron_transcribe), [Zonos2](../../src/community_models/zonos2), [Zonos3](../../src/community_models/zonos3) and [ZONOS3-Small](../../src/community_models/zonos3_small). [Engine math](../../tests/unittests/test_moe_engine_math.cpp), [composition](../../tests/unittests/test_moe_engine_composition.cpp) and [graph integration](../../tests/unittests/test_moe_prepared_graph.cpp) exercise distinct contracts. Staging tests must overflow cache capacity and revisit evicted experts; lifecycle tests must compare outputs after reuse.

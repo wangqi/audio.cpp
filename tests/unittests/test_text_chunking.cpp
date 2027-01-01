@@ -1,6 +1,9 @@
 // Default-mode text chunking regression: CJK text (no ASCII spaces) must still
 // split at the codepoint budget, with full-width punctuation as word boundaries.
+#include "engine/framework/decoders/word_timestamps.h"
 #include "engine/framework/text/chunking.h"
+
+#include "../text/word_cases.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -38,7 +41,26 @@ void check_chunks(const std::string & text, int64_t budget, size_t min_chunks, c
 }  // namespace
 
 int main() {
+    using namespace engine::decoders;
     using engine::text::parse_text_chunk_size_override;
+    using engine::text::split_words;
+    using engine::text::WordSplit;
+    require(split_words("  a\x1c" "b\u3000c") == std::vector<std::string>{"a","b","c"}, "extended spaces");
+    require(split_words(U"a\ufeffb\u0085c", WordSplit::JavascriptWhitespace) ==
+            std::vector<std::u32string>{U"a", U"b\u0085c"}, "ECMAScript whitespace");
+    for (const auto & test : engine::test::word_cases) {
+        std::vector<engine::runtime::WordTimestamp> times;
+        append_word_timestamps(times, test.pieces.size(), [&](size_t i) { return WordPiece{test.pieces[i]}; },
+            [](size_t i, size_t j) { return engine::runtime::TimeSpan{int64_t(i), int64_t(j + 1)}; },
+            WordBoundary::SpacesAndUnspacedScripts, MarkerTiming::IncludeSentencePiece);
+        require(times.size() == test.words.size(), std::string(test.name) + " word count");
+        for (size_t i = 0; i < times.size(); ++i) {
+            const auto & expected = test.words[i];
+            require(times[i].word == expected.text && times[i].span.start_sample == int64_t(expected.first) &&
+                    times[i].span.end_sample == int64_t(expected.last + 1),
+                    std::string(test.name) + " word and span " + std::to_string(i));
+        }
+    }
     require(!parse_text_chunk_size_override({}).has_value(), "omitted budget stays unset");
     for (const std::string key : {"text_chunk_size", "chunk_size"}) {
         require(!parse_text_chunk_size_override({{key, ""}}).has_value(), key + ": empty budget stays unset");
@@ -152,6 +174,30 @@ int main() {
         for (const auto & c : got) shown += "[" + c + "]";
         require(got == want, "tag_aware " + text + " -> " + shown);
     };
+    using engine::text::TextChunkMode;
+    using engine::text::split_text_chunks;
+    for (const auto mode : {TextChunkMode::Japanese, TextChunkMode::Endline}) {
+        require(split_text_chunks(u8"価格は19.99ドルですが、続きます。", 14, mode) ==
+                    std::vector<std::string>{u8"価格は19.", u8"99ドルですが、続きます。"},
+                "preserve Japanese and endline decimal boundaries");
+        require(split_text_chunks("19.99", 3, mode) == std::vector<std::string>{"19.", "99"},
+                "keep the hard limit when a decimal does not fit");
+        require(split_text_chunks(u8"今日は晴れ.明日は雨です。", 7, mode) ==
+                    std::vector<std::string>{u8"今日は晴れ.", u8"明日は雨です。"},
+                "keep the sentence break before Japanese text");
+        require(split_text_chunks(u8"来週です.2027年です。", 6, mode) ==
+                    std::vector<std::string>{u8"来週です.", u8"2027年で", u8"す。"},
+                "keep the sentence break before a year");
+        require(split_text_chunks(u8"Yes.你好。下一句", 6, mode) ==
+                    std::vector<std::string>{"Yes.", u8"你好。下一句"},
+                "keep the sentence break before Chinese text");
+    }
+
+    expect("I paid $19.99 today.", 12, {"I paid", "$19.99", "today."});
+    expect("Really?.5 liters?", 7, {"Really?", ".5", "liters?"});
+    expect("Hello.World again.", 8, {"Hello.", "World", "again."});
+    expect("Wait...Next stop.", 10, {"Wait...", "Next stop."});
+
     expect("He said \"stop.\" Then left.", 16, {"He said \"stop.\"", "Then left."});
     expect("He said 'stop.' Then left.", 16, {"He said 'stop.'", "Then left."});
     expect("He said \u201cstop.\u201d Then left.", 16, {"He said \u201cstop.\u201d", "Then left."});

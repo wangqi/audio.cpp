@@ -2,6 +2,7 @@
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/text/chunking.h"
 
@@ -333,10 +334,10 @@ IndexTTS2Session::IndexTTS2Session(
         weight_context_bytes_,
         matmul_weight_storage_type_,
         conv_weight_storage_type_);
-    style_encoder_ = std::make_unique<IndexTTS2CampplusStyleEncoder>(
-        assets_,
-        options.backend,
-        conv_weight_storage_type_);
+    style_encoder_ = std::make_unique<engine::modules::CampplusEncoderRuntime>(
+        *assets_->campplus_weights, execution_context(),
+        engine::modules::CampplusEncoderConfig{assets_->config.s2mel.n_mels, assets_->config.s2mel.style_dim},
+        engine::modules::CampplusEncoderOptions{conv_weight_storage_type_});
     gpt_ = std::make_unique<IndexTTS2GptRuntime>(
         assets_,
         execution_context(),
@@ -398,13 +399,13 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         IndexTTS2GenerationOptions generation;
         if (const auto value = runtime::parse_int_option(request.options, {"max_tokens"})) {
             if (*value <= 0) {
-                throw std::runtime_error("IndexTTS2 max_tokens must be positive");
+                throw runtime::InvalidRequestError("IndexTTS2 max_tokens must be positive");
             }
             generation.max_mel_tokens = *value;
         }
         if (const auto value = runtime::parse_int_option(request.options, {"num_beams"})) {
             if (*value <= 0) {
-                throw std::runtime_error("IndexTTS2 num_beams must be positive");
+                throw runtime::InvalidRequestError("IndexTTS2 num_beams must be positive");
             }
             generation.num_beams = *value;
         }
@@ -417,7 +418,7 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         const int text_chunk_tokens = runtime::parse_int_option(request.options, {"text_chunk_tokens"})
             .value_or(IndexTTS2Request{}.text_chunk_tokens);
         if (text_chunk_tokens <= 0 || text_chunk_tokens > 600) {
-            throw std::runtime_error("IndexTTS2 text_chunk_tokens must be between 1 and 600");
+            throw runtime::InvalidRequestError("IndexTTS2 text_chunk_tokens must be between 1 and 600");
         }
         const auto normalization = runtime::find_option(request.options, {"text_normalization"});
         const bool text_normalization = normalization
@@ -490,7 +491,7 @@ const IndexTTS2Session::SpeakerState & IndexTTS2Session::resolve_speaker_state(c
     state.identity = identity;
     state.semantic = std::move(semantic);
     state.reference_mel = prepared.mel;
-    state.style = style_encoder_->embed_fbank(
+    state.style = style_encoder_->embed_from_features(
         prepared.campplus_fbank.values,
         prepared.campplus_fbank.frames,
         prepared.campplus_fbank.dims);
@@ -504,7 +505,7 @@ const IndexTTS2Session::SpeakerState & IndexTTS2Session::resolve_speaker_state(c
         semantic_encoder_->release_graph();
         semantic_codec_->release_graphs();
         s2mel_->release_pre_cfm_graphs();
-        style_encoder_->release_graph();
+        style_encoder_->release_runtime_graphs();
     }
     debug::trace_log_scalar("index_tts2.speaker_cache.hit", 0);
     debug::trace_log_scalar("index_tts2.speaker_cache.slots", static_cast<int64_t>(speaker_cache_.capacity()));
@@ -568,12 +569,12 @@ const IndexTTS2Session::EmotionState & IndexTTS2Session::resolve_emotion_state(c
 
 std::vector<float> IndexTTS2Session::explicit_emotion_matrix_vector(
     const std::vector<float> & emotion_weights,
-    const IndexTTS2StyleEmbedding & style,
+    const engine::modules::CampplusEncoderOutputs & style,
     bool use_random,
     uint32_t seed) const {
     if (static_cast<int64_t>(emotion_weights.size()) != kEmotionCount ||
-        style.dims != kStyleDim ||
-        static_cast<int64_t>(style.values.size()) != kStyleDim) {
+        style.embedding_size != kStyleDim ||
+        static_cast<int64_t>(style.embedding.size()) != kStyleDim) {
         throw std::runtime_error("IndexTTS2 explicit emotion matrix input shape mismatch");
     }
     std::vector<float> out(static_cast<size_t>(kGptDim), 0.0F);
@@ -596,7 +597,7 @@ std::vector<float> IndexTTS2Session::explicit_emotion_matrix_vector(
                 float lhs_norm = 0.0F;
                 float rhs_norm = 0.0F;
                 for (int64_t dim = 0; dim < kStyleDim; ++dim) {
-                    const float lhs = style.values[static_cast<size_t>(dim)];
+                    const float lhs = style.embedding[static_cast<size_t>(dim)];
                     const float rhs = matrix_row[dim];
                     dot += lhs * rhs;
                     lhs_norm += lhs * lhs;
@@ -696,7 +697,7 @@ runtime::AudioBuffer IndexTTS2Session::synthesize_segment(
     IndexTTS2GptGenerationRequest generation;
     generation.text_tokens = text_tokens;
     if (v2_5) {
-        generation.speaker_style = speaker.style.values;
+        generation.speaker_style = speaker.style.embedding;
         generation.lang_id = lang_id;
     } else {
         generation.speaker_semantic = speaker.semantic.values;
@@ -773,7 +774,7 @@ runtime::AudioBuffer IndexTTS2Session::synthesize_segment(
         total_frames,
         speaker.reference_mel.values,
         speaker.reference_mel.frames,
-        speaker.style.values,
+        speaker.style.embedding,
         kDiffusionSteps,
         kInferenceCfgRate,
         segment_seed,
